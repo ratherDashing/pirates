@@ -45,6 +45,9 @@
 #ifdef PIRATES_MODERN
 #include "ui/ControlsPage.h"
 #include "ui/PadLegend.h"
+#ifdef PIRATES_LINUX
+#include "platform/SdlHost.h"
+#endif
 #endif
 
 // The rows are 26 units apart from a fifth of the screen down; the highlight bar is 24 high and 32 wider than the
@@ -309,10 +312,19 @@ int BuildModeList(DisplayMode** table)
         modes[at] = current;
         count++;
     }
+#ifdef PIRATES_LINUX
+    struct {
+        int dmPelsWidth;
+        int dmPelsHeight;
+        int rate;
+    } desktop;
+    if (SdlGetDesktopMode(NULL, &desktop.dmPelsWidth, &desktop.dmPelsHeight, &desktop.rate)) {
+#else
     DEVMODEA desktop;
     memset(&desktop, 0, sizeof(desktop));
     desktop.dmSize = sizeof(desktop);
     if (EnumDisplaySettingsA(NULL, ENUM_REGISTRY_SETTINGS, &desktop)) {
+#endif
         for (int i = 0; i < count; i++) {
             if (modes[i].width == (int)desktop.dmPelsWidth && modes[i].height == (int)desktop.dmPelsHeight) {
                 DisplayMode first = modes[i];

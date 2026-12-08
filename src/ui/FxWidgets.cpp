@@ -14,6 +14,9 @@
 #include "ui/FxInputWidgets.h"
 #include "ui/FxPane.h"
 #include "ui/FxText.h"
+#ifdef PIRATES_LINUX
+#include "platform/SdlHost.h"
+#endif
 
 NiImplementRTTI(FxButton, FxWidget);
 NiImplementRTTI(FxScrollbar, FxWidget);
@@ -50,7 +53,11 @@ bool FInterface::OnMouse(UINT msg, WPARAM wParam, LPARAM lParam) {
         POINT point;
         point.x = x;
         point.y = y;
+#ifdef PIRATES_LINUX
+        SdlScreenToClient(&point);
+#else
         ScreenToClient(g_hRenderWindow, &point);
+#endif
 #ifdef PIRATES_MODERN
         // Widescreen: the client point moved onto the centred 4:3 interface, as FilterInputMessage does for the other
         // mouse messages; vanilla stretches the interface over the window.

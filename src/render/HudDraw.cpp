@@ -768,6 +768,10 @@ bool AnySaveGameExists() {
 }
 
 void SetNumLock(bool on) {
+#ifdef PIRATES_LINUX
+    // The number pad's keys are always the digits here (platform/SdlHost.h): there is no Num Lock to set.
+    (void)on;
+#else
 #ifdef PIRATES_MODERN
     if (g_bHeadlessTest) {
         return;
@@ -807,4 +811,5 @@ void SetNumLock(bool on) {
         inputs[1].ki.dwFlags = KEYEVENTF_KEYUP;
         SendInput(!on + 1, inputs, sizeof(INPUT));
     }
+#endif
 }

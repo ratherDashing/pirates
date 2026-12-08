@@ -24,6 +24,9 @@
 #include "render/Sky.h"
 #include "render/Widescreen.h"
 #include "ui/PadGlyphs.h"
+#ifdef PIRATES_LINUX
+#include "platform/SdlHost.h"
+#endif
 #ifdef PIRATES_MODERN
 #include "ui/PadLegend.h"
 #endif
@@ -59,8 +62,13 @@ void DrawLandModifierKeys()
     // vanilla's are in the 640 x 480 layout.
     HudAnchorScope anchor(HUD_ANCHOR_RIGHT | HUD_ANCHOR_BOTTOM);
 #endif
+#ifdef PIRATES_LINUX
+    bool ctrl = SdlKeyState(VK_CONTROL) != 0;
+    bool shift = SdlKeyState(VK_SHIFT) != 0;
+#else
     bool ctrl = GetAsyncKeyState(VK_CONTROL) != 0;
     bool shift = GetAsyncKeyState(VK_SHIFT) != 0;
+#endif
     int width;
     int height;
     if (ctrl) {

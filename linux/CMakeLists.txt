@@ -91,7 +91,8 @@ file(CONFIGURE OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/generated/build_version.h CONT
 ")
 
 list(TRANSFORM GAME_SOURCES PREPEND ${ROOT}/)
-add_executable(pirates64 ${GAME_SOURCES})
+# The window, events and input on SDL: Linux only, so not in the Visual Studio project the list comes from.
+add_executable(pirates64 ${GAME_SOURCES} ${ROOT}/src/platform/SdlHost.cpp)
 target_include_directories(pirates64 PRIVATE ${ROOT}/src ${CMAKE_CURRENT_BINARY_DIR}/generated
   ${GAMEBRYO_INCLUDE_DIRS} ${CMAKE_CURRENT_SOURCE_DIR}/miles/include ${CMAKE_CURRENT_SOURCE_DIR}/bink/include)
 target_compile_definitions(pirates64 PRIVATE PIRATES_BUGFIX PIRATES_MODERN)

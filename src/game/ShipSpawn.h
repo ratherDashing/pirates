@@ -6,6 +6,9 @@
 #include "core/String.h"
 #include "game/GameGlobals.h"
 #include "game/GameTypes.h"
+#ifdef PIRATES_LINUX
+#include "platform/SdlHost.h"
+#endif
 #ifdef PIRATES_MODERN
 #include "platform/CrashHandler.h"
 #endif
@@ -40,32 +43,56 @@ public:
     WaitCursor() {
         HCURSOR wait = g_hWaitCursor;
         if (wait == NULL) {
+#ifdef PIRATES_LINUX
+            wait = SdlLoadCursor(IDC_WAIT);
+#else
             wait = LoadCursorA(NULL, IDC_WAIT);
+#endif
         }
+#ifdef PIRATES_LINUX
+        m_previous = SdlGetCursor();
+#else
         m_previous = GetCursor();
+#endif
         m_wait = wait;
+#ifdef PIRATES_LINUX
+        SdlSetCursor(wait);
+#else
         SetCursor(wait);
+#endif
 #ifdef PIRATES_MODERN
         m_busy = true;
         NoteBusyForHangWatchdog(1);
 #endif
     }
     ~WaitCursor() {
+#ifdef PIRATES_LINUX
+        SdlSetCursor(m_previous);
+#else
         SetCursor(m_previous);
+#endif
 #ifdef PIRATES_MODERN
         SetBusy(false);
 #endif
     }
     // The cursor back before the wait is over (the destructor sets it again).
     void Restore() {
+#ifdef PIRATES_LINUX
+        SdlSetCursor(m_previous);
+#else
         SetCursor(m_previous);
+#endif
 #ifdef PIRATES_MODERN
         SetBusy(false);
 #endif
     }
     // The wait cursor again after Restore.
     void Show() {
+#ifdef PIRATES_LINUX
+        SdlSetCursor(m_wait);
+#else
         SetCursor(m_wait);
+#endif
 #ifdef PIRATES_MODERN
         SetBusy(true);
 #endif

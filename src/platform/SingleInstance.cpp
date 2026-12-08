@@ -7,6 +7,8 @@ bool CheckSingleInstance(const char* mutexName, const char* windowClass, const c
             if (GetLastError() != ERROR_ALREADY_EXISTS) {
                 return true;
             }
+#ifndef PIRATES_LINUX
+            // (On Linux the other copy's window is not ours to find and raise.)
             if (windowClass != NULL && *windowClass != '\0' && windowName != NULL && *windowName != '\0') {
                 HWND window = FindWindowA(windowClass, windowName);
                 if (window != NULL) {
@@ -16,6 +18,7 @@ bool CheckSingleInstance(const char* mutexName, const char* windowClass, const c
                     SetForegroundWindow(window);
                 }
             }
+#endif
         }
     }
     return false;

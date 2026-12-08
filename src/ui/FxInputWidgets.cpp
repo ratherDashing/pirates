@@ -9,6 +9,9 @@
 #include "render/FAnimation.h"
 #include "ui/FxText.h"
 #include "ui/FxWidgets.h"
+#ifdef PIRATES_LINUX
+#include "platform/SdlHost.h"
+#endif
 
 // winuser.h's, missing from the original's SDK.
 #ifndef VK_OEM_NEC_EQUAL
@@ -537,7 +540,11 @@ char FxEditBox::KeyToChar(int key, bool shift) {
     if (key == VK_OEM_NEC_EQUAL) {
         c = '=';
     } else {
+#ifdef PIRATES_LINUX
+        c = (char)SdlMapVirtualKey(key, MAPVK_VK_TO_CHAR);
+#else
         c = (char)MapVirtualKeyA(key, MAPVK_VK_TO_CHAR);
+#endif
     }
     if (IsAlnumChar(c)) {
         if (IsDigitChar(c)) {

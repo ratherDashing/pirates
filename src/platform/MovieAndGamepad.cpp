@@ -33,6 +33,9 @@
 #include "render/SceneModel.h"
 #include "render/Widescreen.h"
 #include "ui/FFont.h"
+#ifdef PIRATES_LINUX
+#include "platform/SdlHost.h"
+#endif
 
 // The longest frame the game clock advances by, in seconds.
 static const double s_maxFrameSeconds = 0.2;
@@ -434,7 +437,11 @@ bool BinkMovie::CreateFrameSurface() {
 CursorHider::~CursorHider() {
     if (m_hideCount > 0) {
         for (unsigned int i = 0; i < m_hideCount; ++i) {
+#ifdef PIRATES_LINUX
+            SdlShowCursor(TRUE);
+#else
             ShowCursor(TRUE);
+#endif
         }
         m_hideCount = 0;
     }

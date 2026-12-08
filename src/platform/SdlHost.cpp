@@ -1,43 +1,33 @@
-// user32: the game's one window, its messages, the keyboard, the mouse and the monitors, on SDL3.
-// An HWND is the SDL_Window* (DXVK's SDL3 window system takes it as that), an HMONITOR an SDL display id.
+// The Linux build's window, events, keys, mouse cursor and monitors, on SDL3 (platform/SdlHost.h).
+#ifdef PIRATES_LINUX
+
+#include "platform/SdlHost.h"
+
 #include <SDL3/SDL.h>
+
+#include <stdio.h>
+#include <string.h>
 
 #include <deque>
 #include <mutex>
-#include <string>
-#include <vector>
-
-#include "winshim.h"
-
-#include <shellscalingapi.h>
 
 static SDL_Window* s_window;
-static SDL_Window* s_destroyedWindow;
-static WNDPROC s_windowProc;
-static DWORD s_windowStyle;
-static DWORD s_windowExStyle;
-static bool s_borderlessFullscreen;  // the window covers its monitor: SDL's desktop full screen
-static bool s_quitPosted;
+static SDL_Window* s_hiddenWindow;  // "destroyed", waiting for SdlShutdown
+static bool s_bBordered;
+static bool s_bFullscreenDesktop;  // the window covers its monitor: SDL's desktop full screen
+static bool s_bQuitPosted;
 static int s_quitCode;
 static DWORD s_messageTime;
 
+// Messages made of SDL's events, and the program's own (SdlPostMessage, from any thread).
 static std::mutex s_queueLock;
 static std::deque<MSG> s_queue;
 
-static SHORT (*s_asyncKeyHook)(int key);
-
-// For a scripted run (HeadlessScript.cpp): keys the script holds, where Windows has the import patched.
-void PiratesSetAsyncKeyStateHook(SHORT (*hook)(int key)) {
-    s_asyncKeyHook = hook;
-}
-
-static HWND WindowHandle() {
-    return (HWND)s_window;
-}
+static SHORT (*s_keyHook)(int virtualKey);
 
 static void Post(UINT message, WPARAM wParam, LPARAM lParam) {
     MSG msg = {};
-    msg.hwnd = WindowHandle();
+    msg.hwnd = (HWND)s_window;
     msg.message = message;
     msg.wParam = wParam;
     msg.lParam = lParam;
@@ -153,9 +143,13 @@ static bool VirtualKeyDown(int vk) {
     return false;
 }
 
-SHORT WINAPI GetAsyncKeyState(INT vk) {
-    if (s_asyncKeyHook != NULL) {
-        SHORT held = s_asyncKeyHook(vk);
+void SdlSetKeyHook(SHORT (*hook)(int virtualKey)) {
+    s_keyHook = hook;
+}
+
+SHORT SdlKeyState(int virtualKey) {
+    if (s_keyHook != NULL) {
+        SHORT held = s_keyHook(virtualKey);
         if (held != 0) {
             return held;
         }
@@ -164,40 +158,24 @@ SHORT WINAPI GetAsyncKeyState(INT vk) {
     if (s_window == NULL || (SDL_GetWindowFlags(s_window) & SDL_WINDOW_INPUT_FOCUS) == 0) {
         return 0;
     }
-    // Num Lock reads as on and not held: the number pad is always digits here (see s_keys).
-    if (vk == VK_NUMLOCK) {
+    // Num Lock is never "held": the number pad is always digits here (see s_keys).
+    if (virtualKey == VK_NUMLOCK) {
         return 0;
     }
-    return VirtualKeyDown(vk) ? (SHORT)0x8000 : 0;
+    return VirtualKeyDown(virtualKey) ? (SHORT)0x8000 : 0;
 }
 
-SHORT WINAPI GetKeyState(INT vk) {
-    if (vk == VK_NUMLOCK) {
+SHORT SdlKeyToggle(int virtualKey) {
+    if (virtualKey == VK_NUMLOCK) {
         return 1;
     }
-    if (vk == VK_CAPITAL) {
+    if (virtualKey == VK_CAPITAL) {
         return (SDL_GetModState() & SDL_KMOD_CAPS) != 0 ? 1 : 0;
     }
-    return GetAsyncKeyState(vk);
+    return SdlKeyState(virtualKey);
 }
 
-BOOL WINAPI GetKeyboardState(PBYTE keys) {
-    for (int vk = 0; vk < 256; ++vk) {
-        keys[vk] = (BYTE)((GetKeyState(vk) & 0x8000) != 0 ? 0x80 : 0);
-    }
-    keys[VK_NUMLOCK] |= 1;
-    return TRUE;
-}
-
-BOOL WINAPI SetKeyboardState(PBYTE) {
-    return TRUE;
-}
-
-UINT WINAPI SendInput(UINT, LPINPUT, INT) {
-    return 0;
-}
-
-UINT WINAPI MapVirtualKeyA(UINT code, UINT type) {
+UINT SdlMapVirtualKey(UINT code, UINT type) {
     switch (type) {
     case MAPVK_VK_TO_VSC:
         for (size_t i = 0; i < sizeof(s_keys) / sizeof(s_keys[0]); ++i) {
@@ -245,7 +223,7 @@ UINT WINAPI MapVirtualKeyA(UINT code, UINT type) {
 }
 
 // The key (low byte) and shift state (high byte: 1 = Shift) that types a character, on a US layout.
-SHORT WINAPI VkKeyScanA(CHAR character) {
+SHORT SdlVkKeyScan(char character) {
     unsigned char c = (unsigned char)character;
     if (c >= 'a' && c <= 'z') {
         return (SHORT)(c - 'a' + 'A');
@@ -277,9 +255,7 @@ SHORT WINAPI VkKeyScanA(CHAR character) {
     return -1;
 }
 
-// ---- SDL events -> messages
-// Taken in an event watch, not from the queue: the game's controller code empties SDL's queue itself
-// (Gamepad.cpp's SDL_PollEvent loop), and would swallow the window's events with it.
+// ---- Events
 
 static WPARAM MouseKeyFlags() {
     SDL_MouseButtonFlags buttons = SDL_GetMouseState(NULL, NULL);
@@ -324,10 +300,8 @@ static void PostSize() {
     Post(WM_SIZE, kind, MAKELPARAM(width, height));
 }
 
-static bool SDLCALL WatchEvent(void*, SDL_Event* event) {
-    if (s_window == NULL) {
-        return true;
-    }
+// Turns one SDL event into the game's messages (none, one or two), at the end of the queue.
+static void Translate(const SDL_Event* event) {
     switch (event->type) {
     case SDL_EVENT_QUIT:
     case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
@@ -448,99 +422,70 @@ static bool SDLCALL WatchEvent(void*, SDL_Event* event) {
     default:
         break;
     }
-    return true;
 }
 
-// Runs SDL's event sources (the watch above takes what concerns the window) and throws away what would otherwise
-// pile up in SDL's queue; controller events stay for the game's own loop.
+// Takes what SDL has: everything but controllers coming and going, which platform/Gamepad.cpp takes for itself
+// from the same queue. (The other controller events are of no use: the game reads the sticks and buttons directly.)
 static void PumpEvents() {
     SDL_PumpEvents();
-    SDL_FlushEvents(SDL_EVENT_FIRST, (SDL_EventType)(SDL_EVENT_JOYSTICK_AXIS_MOTION - 1));
-    SDL_FlushEvents((SDL_EventType)(SDL_EVENT_GAMEPAD_SENSOR_UPDATE + 1), SDL_EVENT_LAST);
-}
-
-static bool TakeMessage(LPMSG msg, bool remove) {
-    std::lock_guard<std::mutex> lock(s_queueLock);
-    if (s_queue.empty()) {
-        if (s_quitPosted) {
-            memset(msg, 0, sizeof(*msg));
-            msg->message = WM_QUIT;
-            msg->wParam = (WPARAM)s_quitCode;
-            if (remove) {
-                s_quitPosted = false;
-            }
-            return true;
+    SDL_Event event;
+    while (SDL_PeepEvents(&event, 1, SDL_GETEVENT, SDL_EVENT_FIRST, (Uint32)SDL_EVENT_GAMEPAD_ADDED - 1) > 0 ||
+           SDL_PeepEvents(&event, 1, SDL_GETEVENT, (Uint32)SDL_EVENT_GAMEPAD_REMOVED + 1, SDL_EVENT_LAST) > 0) {
+        if (s_window != NULL) {
+            Translate(&event);
         }
-        return false;
     }
-    *msg = s_queue.front();
-    if (remove) {
-        s_queue.pop_front();
-    }
-    return true;
 }
 
-BOOL WINAPI PeekMessageA(LPMSG msg, HWND, UINT, UINT, UINT flags) {
+bool SdlPollMessage(MSG* msg) {
     PumpEvents();
-    if (!TakeMessage(msg, (flags & PM_REMOVE) != 0)) {
-        return FALSE;
+    std::lock_guard<std::mutex> lock(s_queueLock);
+    if (!s_queue.empty()) {
+        *msg = s_queue.front();
+        s_queue.pop_front();
+        s_messageTime = msg->time;
+        return true;
     }
-    s_messageTime = msg->time;
-    return TRUE;
+    if (s_bQuitPosted) {
+        s_bQuitPosted = false;
+        memset(msg, 0, sizeof(*msg));
+        msg->message = WM_QUIT;
+        msg->wParam = (WPARAM)s_quitCode;
+        return true;
+    }
+    return false;
 }
 
-BOOL WINAPI WaitMessage(void) {
+BOOL SdlWaitMessage() {
     for (;;) {
         PumpEvents();
         {
             std::lock_guard<std::mutex> lock(s_queueLock);
-            if (!s_queue.empty() || s_quitPosted) {
+            if (!s_queue.empty() || s_bQuitPosted) {
                 return TRUE;
             }
         }
-        SDL_WaitEventTimeout(NULL, 50);
+        // Not SDL_WaitEvent: a posted message (SdlPostMessage) is not an SDL event and must not wait for one.
+        SDL_Delay(5);
     }
 }
 
-BOOL WINAPI TranslateMessage(const MSG*) {
-    return TRUE;
-}
-
-LRESULT WINAPI DispatchMessageA(const MSG* msg) {
-    if (s_windowProc == NULL || msg->hwnd == NULL) {
-        return 0;
-    }
-    return s_windowProc(msg->hwnd, msg->message, msg->wParam, msg->lParam);
-}
-
-BOOL WINAPI PostMessageA(HWND, UINT message, WPARAM wParam, LPARAM lParam) {
+BOOL SdlPostMessage(UINT message, WPARAM wParam, LPARAM lParam) {
     Post(message, wParam, lParam);
     return TRUE;
 }
 
-void WINAPI PostQuitMessage(INT code) {
+void SdlPostQuit(int exitCode) {
     std::lock_guard<std::mutex> lock(s_queueLock);
-    s_quitPosted = true;
-    s_quitCode = code;
+    s_bQuitPosted = true;
+    s_quitCode = exitCode;
 }
 
-LONG WINAPI GetMessageTime(void) {
+LONG SdlMessageTime() {
     return (LONG)s_messageTime;
 }
 
-LRESULT WINAPI DefWindowProcA(HWND window, UINT message, WPARAM, LPARAM) {
-    if (message == WM_CLOSE) {
-        DestroyWindow(window);
-    }
-    return 0;
-}
-
 // ---- The window
-
-ATOM WINAPI RegisterClassExA(const WNDCLASSEXA* windowClass) {
-    s_windowProc = windowClass->lpfnWndProc;
-    return 1;
-}
 
 static SDL_DisplayID DisplayOfPoint(int x, int y) {
     SDL_Point point = {x, y};
@@ -548,16 +493,16 @@ static SDL_DisplayID DisplayOfPoint(int x, int y) {
     return display != 0 ? display : SDL_GetPrimaryDisplay();
 }
 
-// A pop-up window that exactly covers a monitor is the game's borderless full screen.
-static bool CoversDisplay(int x, int y, int width, int height, SDL_DisplayID* display) {
-    *display = DisplayOfPoint(x + width / 2, y + height / 2);
+static bool CoversDisplay(int x, int y, int width, int height) {
     SDL_Rect bounds;
-    return SDL_GetDisplayBounds(*display, &bounds) && bounds.x == x && bounds.y == y && bounds.w == width &&
-           bounds.h == height;
+    return SDL_GetDisplayBounds(DisplayOfPoint(x + width / 2, y + height / 2), &bounds) && bounds.x == x &&
+           bounds.y == y && bounds.w == width && bounds.h == height;
 }
 
-static void PlaceWindow(int x, int y, int width, int height, bool move, bool resize) {
-    SDL_DisplayID display = 0;
+void SdlPlaceWindow(int x, int y, int width, int height, bool move, bool resize) {
+    if (s_window == NULL) {
+        return;
+    }
     int currentX = 0, currentY = 0, currentWidth = 0, currentHeight = 0;
     SDL_GetWindowPosition(s_window, &currentX, &currentY);
     SDL_GetWindowSize(s_window, &currentWidth, &currentHeight);
@@ -569,19 +514,18 @@ static void PlaceWindow(int x, int y, int width, int height, bool move, bool res
         width = currentWidth;
         height = currentHeight;
     }
-    bool cover = (s_windowStyle & WS_POPUP) != 0 && CoversDisplay(x, y, width, height, &display);
-    if (cover) {
-        if (!s_borderlessFullscreen) {
+    if (!s_bBordered && CoversDisplay(x, y, width, height)) {
+        if (!s_bFullscreenDesktop) {
             SDL_SetWindowPosition(s_window, x, y);
             SDL_SetWindowFullscreenMode(s_window, NULL);
             SDL_SetWindowFullscreen(s_window, true);
-            s_borderlessFullscreen = true;
+            s_bFullscreenDesktop = true;
         }
         return;
     }
-    if (s_borderlessFullscreen) {
+    if (s_bFullscreenDesktop) {
         SDL_SetWindowFullscreen(s_window, false);
-        s_borderlessFullscreen = false;
+        s_bFullscreenDesktop = false;
     }
     if (resize) {
         SDL_SetWindowSize(s_window, width, height);
@@ -592,85 +536,70 @@ static void PlaceWindow(int x, int y, int width, int height, bool move, bool res
     SDL_SyncWindow(s_window);
 }
 
-static void ApplyStyle() {
-    SDL_SetWindowBordered(s_window, (s_windowStyle & WS_CAPTION) == WS_CAPTION);
-    SDL_SetWindowResizable(s_window, (s_windowStyle & WS_THICKFRAME) != 0);
+void SdlSetWindowBorder(bool bordered, bool resizable) {
+    s_bBordered = bordered;
+    if (s_window != NULL) {
+        SDL_SetWindowBordered(s_window, bordered);
+        SDL_SetWindowResizable(s_window, resizable);
+    }
 }
 
-HWND WINAPI CreateWindowExA(DWORD exStyle, LPCSTR, LPCSTR title, DWORD style, INT x, INT y, INT width, INT height,
-                            HWND, HMENU, HINSTANCE, LPVOID parameter) {
+void SdlSetMinimumSize(int width, int height) {
+    if (s_window != NULL) {
+        SDL_SetWindowMinimumSize(s_window, width, height);
+    }
+}
+
+HWND SdlCreateWindow(const char* title, const RECT* frame, bool bordered, bool resizable, bool hidden) {
     if (s_window != NULL) {
         return NULL;
     }
-    s_windowStyle = style;
-    s_windowExStyle = exStyle;
-    if (width <= 0 || width == CW_USEDEFAULT) {
-        width = 1024;
-    }
-    if (height <= 0 || height == CW_USEDEFAULT) {
-        height = 768;
-    }
+    // SDL_WINDOW_VULKAN: Direct3D is DXVK, which makes its Vulkan surface on this window.
     SDL_WindowFlags flags = SDL_WINDOW_VULKAN | SDL_WINDOW_HIDDEN | SDL_WINDOW_HIGH_PIXEL_DENSITY;
-    if ((style & WS_THICKFRAME) != 0) {
+    if (resizable) {
         flags |= SDL_WINDOW_RESIZABLE;
     }
-    if ((style & WS_CAPTION) != WS_CAPTION) {
+    if (!bordered) {
         flags |= SDL_WINDOW_BORDERLESS;
     }
-    s_window = SDL_CreateWindow(title != NULL ? title : "", width, height, flags);
+    s_window = SDL_CreateWindow(title != NULL ? title : "", frame->right - frame->left, frame->bottom - frame->top,
+                                flags);
     if (s_window == NULL) {
         fprintf(stderr, "pirates64: SDL_CreateWindow: %s\n", SDL_GetError());
         return NULL;
     }
-    SDL_AddEventWatch(WatchEvent, NULL);
+    s_bBordered = bordered;
+    s_bFullscreenDesktop = false;
+    // Typed characters come as text events (WM_CHAR).
     SDL_StartTextInput(s_window);
-    if (x != CW_USEDEFAULT && y != CW_USEDEFAULT) {
-        PlaceWindow(x, y, width, height, true, true);
-    }
-    if ((style & WS_VISIBLE) != 0) {
+    SdlPlaceWindow(frame->left, frame->top, frame->right - frame->left, frame->bottom - frame->top, true, true);
+    if (!hidden) {
         SDL_ShowWindow(s_window);
     }
-    CREATESTRUCTA create = {};
-    create.lpCreateParams = parameter;
-    create.cx = width;
-    create.cy = height;
-    create.x = x;
-    create.y = y;
-    create.style = (LONG)style;
-    create.dwExStyle = exStyle;
-    create.lpszName = title;
-    if (s_windowProc != NULL) {
-        s_windowProc(WindowHandle(), WM_CREATE, 0, (LPARAM)&create);
-    }
-    return WindowHandle();
+    return (HWND)s_window;
 }
 
-BOOL WINAPI DestroyWindow(HWND window) {
-    if (s_window == NULL || window != WindowHandle()) {
-        return FALSE;
+void SdlDestroyWindow() {
+    if (s_window == NULL) {
+        return;
     }
-    if (s_windowProc != NULL) {
-        s_windowProc(window, WM_DESTROY, 0, 0);
-    }
-    // The game destroys its window before it releases Direct3D, and DXVK's swap chain still needs the window's
-    // connection to the display then. So the window only goes out of sight here; main() destroys it at the end.
-    SDL_RemoveEventWatch(WatchEvent, NULL);
+    // The game gives up its window before it releases Direct3D, and DXVK's swap chain still needs the window's
+    // connection to the display then.
     SDL_HideWindow(s_window);
-    s_destroyedWindow = s_window;
+    s_hiddenWindow = s_window;
     s_window = NULL;
     std::lock_guard<std::mutex> lock(s_queueLock);
     s_queue.clear();
-    return TRUE;
 }
 
-void DestroyHiddenWindow() {
-    if (s_destroyedWindow != NULL) {
-        SDL_DestroyWindow(s_destroyedWindow);
-        s_destroyedWindow = NULL;
+void SdlShutdown() {
+    if (s_hiddenWindow != NULL) {
+        SDL_DestroyWindow(s_hiddenWindow);
+        s_hiddenWindow = NULL;
     }
 }
 
-BOOL WINAPI ShowWindow(HWND, INT command) {
+BOOL SdlShowWindow(int command) {
     if (s_window == NULL) {
         return FALSE;
     }
@@ -698,54 +627,44 @@ BOOL WINAPI ShowWindow(HWND, INT command) {
     return TRUE;
 }
 
-BOOL WINAPI SetWindowPos(HWND, HWND, INT x, INT y, INT width, INT height, UINT flags) {
-    if (s_window == NULL) {
-        return FALSE;
-    }
-    if ((flags & SWP_FRAMECHANGED) != 0) {
-        ApplyStyle();
-    }
-    PlaceWindow(x, y, width, height, (flags & SWP_NOMOVE) == 0, (flags & SWP_NOSIZE) == 0);
-    if ((flags & SWP_SHOWWINDOW) != 0) {
-        SDL_ShowWindow(s_window);
-    }
-    return TRUE;
+BOOL SdlIsMinimized() {
+    return s_window != NULL && (SDL_GetWindowFlags(s_window) & SDL_WINDOW_MINIMIZED) != 0;
 }
 
-BOOL WINAPI MoveWindow(HWND, INT x, INT y, INT width, INT height, BOOL) {
-    if (s_window == NULL) {
-        return FALSE;
-    }
-    PlaceWindow(x, y, width, height, true, true);
-    return TRUE;
+BOOL SdlIsMaximized() {
+    return s_window != NULL && (SDL_GetWindowFlags(s_window) & SDL_WINDOW_MAXIMIZED) != 0;
 }
 
-BOOL WINAPI GetClientRect(HWND, LPRECT rect) {
+BOOL SdlIsForeground() {
+    return s_window != NULL && (SDL_GetWindowFlags(s_window) & SDL_WINDOW_INPUT_FOCUS) != 0;
+}
+
+void SdlRaiseWindow() {
+    if (s_window != NULL) {
+        SDL_RaiseWindow(s_window);
+    }
+}
+
+BOOL SdlGetClientRect(RECT* rect) {
     int width = 0, height = 0;
     if (s_window != NULL) {
         SDL_GetWindowSizeInPixels(s_window, &width, &height);
     }
-    rect->left = 0;
-    rect->top = 0;
-    rect->right = width;
-    rect->bottom = height;
+    SetRect(rect, 0, 0, width, height);
     return s_window != NULL;
 }
 
-BOOL WINAPI GetWindowRect(HWND, LPRECT rect) {
+BOOL SdlGetWindowRect(RECT* rect) {
     int x = 0, y = 0, width = 0, height = 0;
     if (s_window != NULL) {
         SDL_GetWindowPosition(s_window, &x, &y);
         SDL_GetWindowSizeInPixels(s_window, &width, &height);
     }
-    rect->left = x;
-    rect->top = y;
-    rect->right = x + width;
-    rect->bottom = y + height;
+    SetRect(rect, x, y, x + width, y + height);
     return s_window != NULL;
 }
 
-BOOL WINAPI ClientToScreen(HWND, LPPOINT point) {
+BOOL SdlClientToScreen(POINT* point) {
     int x = 0, y = 0;
     if (s_window != NULL) {
         SDL_GetWindowPosition(s_window, &x, &y);
@@ -755,7 +674,7 @@ BOOL WINAPI ClientToScreen(HWND, LPPOINT point) {
     return TRUE;
 }
 
-BOOL WINAPI ScreenToClient(HWND, LPPOINT point) {
+BOOL SdlScreenToClient(POINT* point) {
     int x = 0, y = 0;
     if (s_window != NULL) {
         SDL_GetWindowPosition(s_window, &x, &y);
@@ -765,229 +684,13 @@ BOOL WINAPI ScreenToClient(HWND, LPPOINT point) {
     return TRUE;
 }
 
-// The frame is the window manager's here and no part of the window's size: a window is its client area.
-BOOL WINAPI AdjustWindowRectEx(LPRECT, DWORD, BOOL, DWORD) {
-    return TRUE;
-}
-
-BOOL WINAPI AdjustWindowRectExForDpi(LPRECT, DWORD, BOOL, DWORD, UINT) {
-    return TRUE;
-}
-
-LONG WINAPI GetWindowLongA(HWND, INT index) {
-    return index == GWL_STYLE ? (LONG)s_windowStyle : index == GWL_EXSTYLE ? (LONG)s_windowExStyle : 0;
-}
-
-LONG WINAPI SetWindowLongA(HWND, INT index, LONG value) {
-    LONG previous = GetWindowLongA(NULL, index);
-    if (index == GWL_STYLE) {
-        s_windowStyle = (DWORD)value;
-    } else if (index == GWL_EXSTYLE) {
-        s_windowExStyle = (DWORD)value;
-    }
-    return previous;
-}
-
-ULONG_PTR WINAPI SetClassLongPtrA(HWND, INT, LONG_PTR) {
-    return 0;
-}
-
-BOOL WINAPI IsIconic(HWND) {
-    return s_window != NULL && (SDL_GetWindowFlags(s_window) & SDL_WINDOW_MINIMIZED) != 0;
-}
-
-BOOL WINAPI IsZoomed(HWND) {
-    return s_window != NULL && (SDL_GetWindowFlags(s_window) & SDL_WINDOW_MAXIMIZED) != 0;
-}
-
-BOOL WINAPI SetForegroundWindow(HWND) {
-    return s_window != NULL && SDL_RaiseWindow(s_window);
-}
-
-HWND WINAPI GetForegroundWindow(void) {
-    return s_window != NULL && (SDL_GetWindowFlags(s_window) & SDL_WINDOW_INPUT_FOCUS) != 0 ? WindowHandle() : NULL;
-}
-
-HWND WINAPI FindWindowA(LPCSTR, LPCSTR) {
-    return NULL;
-}
-
-BOOL WINAPI SetRect(LPRECT rect, INT left, INT top, INT right, INT bottom) {
-    rect->left = left;
-    rect->top = top;
-    rect->right = right;
-    rect->bottom = bottom;
-    return TRUE;
-}
-
-// ---- Monitors
-
-static void RectOf(const SDL_Rect& from, RECT* to) {
-    to->left = from.x;
-    to->top = from.y;
-    to->right = from.x + from.w;
-    to->bottom = from.y + from.h;
-}
-
-HMONITOR WINAPI MonitorFromWindow(HWND, DWORD) {
-    SDL_DisplayID display = s_window != NULL ? SDL_GetDisplayForWindow(s_window) : 0;
-    return (HMONITOR)(uintptr_t)(display != 0 ? display : SDL_GetPrimaryDisplay());
-}
-
-HMONITOR WINAPI MonitorFromPoint(POINT point, DWORD) {
-    return (HMONITOR)(uintptr_t)DisplayOfPoint(point.x, point.y);
-}
-
-BOOL WINAPI GetMonitorInfoA(HMONITOR monitor, LPMONITORINFO info) {
-    SDL_DisplayID display = (SDL_DisplayID)(uintptr_t)monitor;
-    SDL_Rect bounds;
-    if (!SDL_GetDisplayBounds(display, &bounds)) {
-        return FALSE;
-    }
-    RectOf(bounds, &info->rcMonitor);
-    SDL_Rect usable;
-    RectOf(SDL_GetDisplayUsableBounds(display, &usable) ? usable : bounds, &info->rcWork);
-    info->dwFlags = display == SDL_GetPrimaryDisplay() ? MONITORINFOF_PRIMARY : 0;
-    if (info->cbSize >= sizeof(MONITORINFOEXA)) {
-        snprintf(((MONITORINFOEXA*)info)->szDevice, CCHDEVICENAME, "\\\\.\\DISPLAY%u", (unsigned)display);
-    }
-    return TRUE;
-}
-
-BOOL WINAPI EnumDisplayMonitors(HDC, LPRECT, MONITORENUMPROC callback, LPARAM parameter) {
-    int count = 0;
-    SDL_DisplayID* displays = SDL_GetDisplays(&count);
-    if (displays == NULL) {
-        return FALSE;
-    }
-    for (int i = 0; i < count; ++i) {
-        SDL_Rect bounds;
-        RECT rect = {};
-        if (SDL_GetDisplayBounds(displays[i], &bounds)) {
-            RectOf(bounds, &rect);
-        }
-        if (!callback((HMONITOR)(uintptr_t)displays[i], NULL, &rect, parameter)) {
-            break;
-        }
-    }
-    SDL_free(displays);
-    return TRUE;
-}
-
-static SDL_DisplayID DisplayOfDevice(LPCSTR device) {
-    unsigned id = 0;
-    if (device != NULL && sscanf(device, "\\\\.\\DISPLAY%u", &id) == 1 && id != 0) {
-        return (SDL_DisplayID)id;
-    }
-    return SDL_GetPrimaryDisplay();
-}
-
-static void FillMode(const SDL_DisplayMode* from, DEVMODEA* to) {
-    to->dmPelsWidth = (DWORD)from->w;
-    to->dmPelsHeight = (DWORD)from->h;
-    to->dmBitsPerPel = 32;
-    to->dmDisplayFrequency = (DWORD)(from->refresh_rate + 0.5f);
-    to->dmFields = DM_PELSWIDTH | DM_PELSHEIGHT | DM_BITSPERPEL | DM_DISPLAYFREQUENCY;
-}
-
-BOOL WINAPI EnumDisplaySettingsA(LPCSTR device, DWORD index, DEVMODEA* mode) {
-    SDL_DisplayID display = DisplayOfDevice(device);
-    if (index == ENUM_CURRENT_SETTINGS || index == ENUM_REGISTRY_SETTINGS) {
-        const SDL_DisplayMode* desktop = SDL_GetDesktopDisplayMode(display);
-        if (desktop == NULL) {
-            return FALSE;
-        }
-        FillMode(desktop, mode);
-        return TRUE;
-    }
-    int count = 0;
-    SDL_DisplayMode** modes = SDL_GetFullscreenDisplayModes(display, &count);
-    bool found = modes != NULL && (int)index < count;
-    if (found) {
-        FillMode(modes[index], mode);
-    }
-    SDL_free(modes);
-    return found;
-}
-
-// Sizes are in pixels throughout, so the scale Windows would report is always 100 %.
-UINT WINAPI GetDpiForWindow(HWND) {
-    return 96;
-}
-
-HRESULT WINAPI GetDpiForMonitor(HMONITOR, MONITOR_DPI_TYPE, UINT* x, UINT* y) {
-    *x = 96;
-    *y = 96;
-    return S_OK;
-}
-
-// ---- The mouse cursor
-
-static SDL_Cursor* s_arrowCursor;
-static SDL_Cursor* s_waitCursor;
-static HCURSOR s_currentCursor;
-static int s_showCount;
-
-HCURSOR WINAPI LoadCursorA(HINSTANCE, LPCSTR name) {
-    if (name == (LPCSTR)IDC_WAIT || name == (LPCSTR)IDC_APPSTARTING) {
-        if (s_waitCursor == NULL) {
-            s_waitCursor = SDL_CreateSystemCursor(SDL_SYSTEM_CURSOR_WAIT);
-        }
-        return (HCURSOR)s_waitCursor;
-    }
-    if (s_arrowCursor == NULL) {
-        s_arrowCursor = SDL_CreateSystemCursor(SDL_SYSTEM_CURSOR_DEFAULT);
-    }
-    return (HCURSOR)s_arrowCursor;
-}
-
-// The game's animated wait cursor is a Windows .ani file: the system's own wait cursor stands in.
-HCURSOR WINAPI LoadCursorFromFileA(LPCSTR) {
-    return NULL;
-}
-
-HCURSOR WINAPI SetCursor(HCURSOR cursor) {
-    HCURSOR previous = s_currentCursor;
-    s_currentCursor = cursor;
-    if (cursor != NULL) {
-        SDL_SetCursor((SDL_Cursor*)cursor);
-        if (s_showCount >= 0) {
-            SDL_ShowCursor();
-        }
-    } else {
-        SDL_HideCursor();
-    }
-    return previous;
-}
-
-HCURSOR WINAPI GetCursor(void) {
-    return s_currentCursor;
-}
-
-INT WINAPI ShowCursor(BOOL show) {
-    s_showCount += show ? 1 : -1;
-    if (s_showCount >= 0) {
-        SDL_ShowCursor();
-    } else {
-        SDL_HideCursor();
-    }
-    return s_showCount;
-}
-
-BOOL WINAPI ClipCursor(const RECT* rect) {
+void SdlConfineMouse(bool confine) {
     if (s_window != NULL) {
-        SDL_SetWindowMouseGrab(s_window, rect != NULL);
+        SDL_SetWindowMouseGrab(s_window, confine);
     }
-    return TRUE;
 }
 
-HICON WINAPI LoadIconA(HINSTANCE, LPCSTR) {
-    return NULL;
-}
-
-// ---- The rest
-
-INT WINAPI MessageBoxA(HWND, LPCSTR text, LPCSTR caption, UINT type) {
+int SdlMessageBox(const char* text, const char* caption, UINT type) {
     fprintf(stderr, "pirates64: %s: %s\n", caption != NULL ? caption : "", text != NULL ? text : "");
     SDL_MessageBoxFlags flags = (type & MB_ICONMASK) == MB_ICONERROR ? SDL_MESSAGEBOX_ERROR
                                 : (type & MB_ICONMASK) == MB_ICONWARNING ? SDL_MESSAGEBOX_WARNING
@@ -1016,20 +719,132 @@ INT WINAPI MessageBoxA(HWND, LPCSTR text, LPCSTR caption, UINT type) {
     return IDOK;
 }
 
-// The accessibility shortcuts (Sticky Keys on five Shifts ...) that the game turns off while it runs: the
-// desktop's business here.
-BOOL WINAPI SystemParametersInfoA(UINT, UINT, PVOID, UINT) {
-    return FALSE;
+// ---- The mouse cursor
+
+static SDL_Cursor* s_arrowCursor;
+static SDL_Cursor* s_waitCursor;
+static HCURSOR s_currentCursor;
+static int s_showCount;
+
+HCURSOR SdlLoadCursor(LPCSTR id) {
+    if (id == (LPCSTR)IDC_WAIT || id == (LPCSTR)IDC_APPSTARTING) {
+        if (s_waitCursor == NULL) {
+            s_waitCursor = SDL_CreateSystemCursor(SDL_SYSTEM_CURSOR_WAIT);
+        }
+        return (HCURSOR)s_waitCursor;
+    }
+    if (s_arrowCursor == NULL) {
+        s_arrowCursor = SDL_CreateSystemCursor(SDL_SYSTEM_CURSOR_DEFAULT);
+    }
+    return (HCURSOR)s_arrowCursor;
 }
 
-HGDIOBJ WINAPI GetStockObject(INT) {
-    return NULL;
+HCURSOR SdlSetCursor(HCURSOR cursor) {
+    HCURSOR previous = s_currentCursor;
+    s_currentCursor = cursor;
+    if (cursor != NULL) {
+        SDL_SetCursor((SDL_Cursor*)cursor);
+        if (s_showCount >= 0) {
+            SDL_ShowCursor();
+        }
+    } else {
+        SDL_HideCursor();
+    }
+    return previous;
 }
 
-INT WINAPIV wsprintfA(LPSTR out, LPCSTR format, ...) {
-    va_list args;
-    va_start(args, format);
-    int length = vsprintf(out, format, args);
-    va_end(args);
-    return length;
+HCURSOR SdlGetCursor() {
+    return s_currentCursor;
 }
+
+int SdlShowCursor(BOOL show) {
+    s_showCount += show ? 1 : -1;
+    if (s_showCount >= 0 && s_currentCursor != NULL) {
+        SDL_ShowCursor();
+    } else if (s_showCount < 0) {
+        SDL_HideCursor();
+    }
+    return s_showCount;
+}
+
+// ---- Monitors
+
+static void RectOf(const SDL_Rect& from, RECT* to) {
+    to->left = from.x;
+    to->top = from.y;
+    to->right = from.x + from.w;
+    to->bottom = from.y + from.h;
+}
+
+int SdlGetMonitors(HMONITOR* monitors, int capacity) {
+    int count = 0;
+    SDL_DisplayID* displays = SDL_GetDisplays(&count);
+    if (displays == NULL) {
+        return 0;
+    }
+    if (count > capacity) {
+        count = capacity;
+    }
+    // Insertion sort: the primary first, then by the left edge, then by the top edge.
+    SDL_DisplayID primary = SDL_GetPrimaryDisplay();
+    SDL_Rect bounds[64];
+    int sorted = 0;
+    for (int i = 0; i < count && sorted < 64; ++i) {
+        SDL_Rect rect = {0, 0, 0, 0};
+        SDL_GetDisplayBounds(displays[i], &rect);
+        int at = sorted;
+        while (at > 0) {
+            SDL_DisplayID other = (SDL_DisplayID)(uintptr_t)monitors[at - 1];
+            bool before = displays[i] == primary
+                              ? other != primary
+                              : other != primary && (rect.x < bounds[at - 1].x ||
+                                                     (rect.x == bounds[at - 1].x && rect.y < bounds[at - 1].y));
+            if (!before) {
+                break;
+            }
+            monitors[at] = monitors[at - 1];
+            bounds[at] = bounds[at - 1];
+            --at;
+        }
+        monitors[at] = (HMONITOR)(uintptr_t)displays[i];
+        bounds[at] = rect;
+        ++sorted;
+    }
+    SDL_free(displays);
+    return sorted;
+}
+
+HMONITOR SdlMonitorOfWindow() {
+    SDL_DisplayID display = s_window != NULL ? SDL_GetDisplayForWindow(s_window) : 0;
+    return (HMONITOR)(uintptr_t)(display != 0 ? display : SDL_GetPrimaryDisplay());
+}
+
+bool SdlGetMonitorRects(HMONITOR monitor, RECT* whole, RECT* work) {
+    SDL_DisplayID display = (SDL_DisplayID)(uintptr_t)monitor;
+    SDL_Rect bounds;
+    if (!SDL_GetDisplayBounds(display, &bounds)) {
+        return false;
+    }
+    if (whole != NULL) {
+        RectOf(bounds, whole);
+    }
+    if (work != NULL) {
+        SDL_Rect usable;
+        RectOf(SDL_GetDisplayUsableBounds(display, &usable) ? usable : bounds, work);
+    }
+    return true;
+}
+
+bool SdlGetDesktopMode(HMONITOR monitor, int* width, int* height, int* refreshRate) {
+    SDL_DisplayID display = monitor != NULL ? (SDL_DisplayID)(uintptr_t)monitor : SDL_GetPrimaryDisplay();
+    const SDL_DisplayMode* mode = SDL_GetDesktopDisplayMode(display);
+    if (mode == NULL) {
+        return false;
+    }
+    *width = mode->w;
+    *height = mode->h;
+    *refreshRate = (int)(mode->refresh_rate + 0.5f);
+    return true;
+}
+
+#endif  // PIRATES_LINUX

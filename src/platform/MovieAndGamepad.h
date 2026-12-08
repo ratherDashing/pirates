@@ -6,6 +6,9 @@
 
 #include "core/String.h"
 #include "game/GameTypes.h"
+#ifdef PIRATES_LINUX
+#include "platform/SdlHost.h"
+#endif
 
 class FFont;
 class NiNode;
@@ -153,12 +156,20 @@ public:
     void Hide() {
         do {
             ++m_hideCount;
+#ifdef PIRATES_LINUX
+        } while (SdlShowCursor(FALSE) >= 0);
+#else
         } while (ShowCursor(FALSE) >= 0);
+#endif
     }
     // Undoes every ShowCursor(FALSE) of Hide.
     void Show() {
         for (unsigned int i = 0; i < m_hideCount; i++) {
+#ifdef PIRATES_LINUX
+            SdlShowCursor(TRUE);
+#else
             ShowCursor(TRUE);
+#endif
         }
         m_hideCount = 0;
     }

@@ -14,6 +14,9 @@
 #include "render/HudDraw.h"
 #include "render/SceneLighting.h"
 #include "ui/FxWidgets.h"
+#ifdef PIRATES_LINUX
+#include "platform/SdlHost.h"
+#endif
 #ifdef PIRATES_MODERN
 #include "platform/Gamepad.h"
 #include "ui/PadLegend.h"
@@ -508,14 +511,22 @@ void Pedia::HandleArticleInput(int input) {
         }
         break;
     case INPUT_KEY_VIRTUAL + VK_PRIOR:
+#ifdef PIRATES_LINUX
+        if (SdlKeyState(VK_SHIFT)) {
+#else
         if (GetAsyncKeyState(VK_SHIFT)) {
+#endif
             HistoryForward();
         } else {
             ShowNext(PEDIA_PAGE_ARTICLE);
         }
         break;
     case INPUT_KEY_VIRTUAL + VK_HOME:
+#ifdef PIRATES_LINUX
+        if (SdlKeyState(VK_SHIFT)) {
+#else
         if (GetAsyncKeyState(VK_SHIFT)) {
+#endif
             HistoryBack();
         } else {
             ShowPrevious(PEDIA_PAGE_ARTICLE);

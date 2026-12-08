@@ -12,11 +12,11 @@
 
 #include "build_version.h"
 #include "platform/CrashHandler.h"
+#include "platform/SdlHost.h"
 #include "winshim.h"
 
 extern std::string g_gameFolder;
 void SetCommandLine(int argc, char** argv);
-void DestroyHiddenWindow();
 int WINAPI WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR commandLine, int show);
 
 const char* GetBuildId() {
@@ -80,7 +80,7 @@ int main(int argc, char** argv) {
         arguments += argv[i];
     }
     int result = WinMain((HINSTANCE)GetModuleHandleA(NULL), NULL, (LPSTR)arguments.c_str(), SW_SHOWNORMAL);
-    DestroyHiddenWindow();
+    SdlShutdown();
     SDL_Quit();
     return result;
 }

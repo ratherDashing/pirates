@@ -40,6 +40,9 @@
 #include "scene/CrewModels.h"
 #include "scene/TownInterior.h"
 #include "ui/MessageBox.h"
+#ifdef PIRATES_LINUX
+#include "platform/SdlHost.h"
+#endif
 
 // The couples on the floor: the player and the daughter, then eight more. Even dancers are the gentlemen, each lady
 // is the dancer after her partner. Only every other couple is drawn: the player's and the four after the models.
@@ -188,10 +191,19 @@ int Dance(int beauty, BOOL bNotTrainer, int cityIndex)
 {
     HCURSOR waitCursor = g_hWaitCursor;
     if (waitCursor == NULL) {
+#ifdef PIRATES_LINUX
+        waitCursor = SdlLoadCursor(IDC_WAIT);
+#else
         waitCursor = LoadCursorA(NULL, IDC_WAIT);
+#endif
     }
+#ifdef PIRATES_LINUX
+    HCURSOR prevCursor = SdlGetCursor();
+    SdlSetCursor(waitCursor);
+#else
     HCURSOR prevCursor = GetCursor();
     SetCursor(waitCursor);
+#endif
     StartDanceSounds();
     s_bDanceHideCulled = false;
     LoadKeypadModels(KPL_Dance);
@@ -212,7 +224,11 @@ int Dance(int beauty, BOOL bNotTrainer, int cityIndex)
     int stepLength = 800;
     if (!bNotTrainer) {
         do {
+#ifdef PIRATES_LINUX
+            SdlSetCursor(prevCursor);
+#else
             SetCursor(prevCursor);
+#endif
             g_textFormatter.SetText(
                 "Dancing with the\nGovernor's daughter!\nChoose difficulty...\n Argh.\n Arghhh!\n Arghhhhh!!\n");
             beauty = g_difficulty = ShowMessageBox(g_hudWidth / 2 + 28, g_hudHeight / 3,
@@ -221,7 +237,11 @@ int Dance(int beauty, BOOL bNotTrainer, int cityIndex)
                 PopWorldLights();
                 StopDanceSounds();
                 PopScreenState();
+#ifdef PIRATES_LINUX
+                SdlSetCursor(prevCursor);
+#else
                 SetCursor(prevCursor);
+#endif
                 return -1;
             }
             g_textFormatter.SetText("Dancing with the\nGovernor's daughter!\nChoose ballroom...\n Spanish. (4 beats)\n "
@@ -236,13 +256,21 @@ int Dance(int beauty, BOOL bNotTrainer, int cityIndex)
         s_danceBeatsPerBar = (rand1(odds) >= 3) + 3;
     }
     if (g_difficulty == -1) {
+#ifdef PIRATES_LINUX
+        SdlSetCursor(prevCursor);
+#else
         SetCursor(prevCursor);
+#endif
         return -1;
     }
     if (s_danceBeatsPerBar == 4) {
         stepLength = 600;
     }
+#ifdef PIRATES_LINUX
+    SdlSetCursor(waitCursor);
+#else
     SetCursor(waitCursor);
+#endif
 
     SceneModel* ballroom;
     SceneModel* ballroomLights;
@@ -514,7 +542,11 @@ int Dance(int beauty, BOOL bNotTrainer, int cityIndex)
     // early against the music.
     int heardOffsetMs = IsFixEnabled(FIX_DanceHeardBeat) ? GetDigitalOutputLatencyMs() + g_danceAudioOffsetMs : 0;
 #endif
+#ifdef PIRATES_LINUX
+    SdlSetCursor(prevCursor);
+#else
     SetCursor(prevCursor);
+#endif
 
     do {
 #ifndef PIRATES_MODERN
@@ -1527,6 +1559,10 @@ int Dance(int beauty, BOOL bNotTrainer, int cityIndex)
         g_gameFlags |= GF_FailedDance;
     }
     g_gameFlags &= ~GF_Practice;
+#ifdef PIRATES_LINUX
+    SdlSetCursor(prevCursor);
+#else
     SetCursor(prevCursor);
+#endif
     return score;
 }

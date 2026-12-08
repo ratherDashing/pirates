@@ -1,4 +1,7 @@
 #include "cheats/Console.h"
+#ifdef PIRATES_LINUX
+#include "platform/SdlHost.h"
+#endif
 
 #ifdef PIRATES_MODERN
 #include <stdio.h>
@@ -268,14 +271,26 @@ bool RunConsoleIfRequested(const char* inputType) {
     while (s_bConsoleOpen && !g_bQuitting) {
         DWORD frameStart = GetTickCount();
         MSG msg;
+#ifdef PIRATES_LINUX
+        while (SdlPollMessage(&msg)) {
+#else
         while (PeekMessageA(&msg, NULL, 0, 0, PM_REMOVE)) {
+#endif
             if (msg.message == WM_QUIT) {
+#ifdef PIRATES_LINUX
+                SdlPostQuit((int)msg.wParam);
+#else
                 PostQuitMessage((int)msg.wParam);
+#endif
                 s_bConsoleOpen = false;
                 break;
             }
+#ifdef PIRATES_LINUX
+            WndProc(msg.hwnd, msg.message, msg.wParam, msg.lParam);
+#else
             TranslateMessage(&msg);
             DispatchMessageA(&msg);
+#endif
         }
         if (!s_bConsoleOpen || g_bQuitting) {
             break;

@@ -26,6 +26,9 @@
 #include "render/Water.h"
 #include "terrain/LandscapeConfig.h"
 #include "terrain/Terrain.h"
+#ifdef PIRATES_LINUX
+#include "platform/SdlHost.h"
+#endif
 
 static const int s_landVolleyMs = 5000;
 static const float s_landStickThreshold = 0.35f;
@@ -82,7 +85,11 @@ void OrderLandUnit(int side, int index, int direction)
         unit.movesLeft = 0;
         return;
     }
+#ifdef PIRATES_LINUX
+    if (side == LAND_SIDE_PARTY && SdlKeyState(VK_CONTROL)) {
+#else
     if (side == LAND_SIDE_PARTY && GetAsyncKeyState(VK_CONTROL)) {
+#endif
         unit.facing = direction;
         unit.figureHeading[0] = DirectionToHeading(direction);
         unit.heading = DirectionToHeading(direction);

@@ -44,6 +44,9 @@
 #include "sailing/SeaLife.h"
 #include "terrain/FLandscapeCells.h"
 #include "ui/FFont.h"
+#ifdef PIRATES_LINUX
+#include "platform/SdlHost.h"
+#endif
 
 PiratesApp g_app;
 char g_windowTitle[] = "Sid Meier's ~ Pirates!";
@@ -452,6 +455,16 @@ void LoadConfigFile(const char* fileName) {
 #ifdef PIRATES_MODERN
         // Widescreen: the first run takes the desktop's size (the registered mode of the monitor the game runs on,
         // Config.ini's Monitor, whatever the display is at now); vanilla takes 800 x 600.
+#ifdef PIRATES_LINUX
+        int desktopWidth;
+        int desktopHeight;
+        int desktopRate;
+        if (SdlGetDesktopMode(GetGameMonitor(), &desktopWidth, &desktopHeight, &desktopRate) &&
+            desktopWidth >= 640 && desktopHeight >= 480) {
+            g_windowWidth = desktopWidth;
+            g_windowHeight = desktopHeight;
+        }
+#else
         MONITORINFOEXA monitor;
         monitor.cbSize = sizeof(monitor);
         if (!GetMonitorInfoA(GetGameMonitor(), &monitor)) {
@@ -467,6 +480,7 @@ void LoadConfigFile(const char* fileName) {
             g_windowWidth = desktop.dmPelsWidth;
             g_windowHeight = desktop.dmPelsHeight;
         }
+#endif
 #endif
     }
     g_frustumWindowWidth = g_windowWidth;
@@ -912,7 +926,12 @@ void LoadWaitCursor() {
             path = folder->m_chars + entry->name;
         }
     }
+#ifdef PIRATES_LINUX
+    // The animated wait cursor is a Windows .ani file: the system's own wait cursor is used (InitEngine).
+    g_hWaitCursor = NULL;
+#else
     g_hWaitCursor = LoadCursorFromFileA(path.m_chars);
+#endif
 }
 
 bool InitEngine(HWND hWnd, int width, int height, bool fullscreen, bool lockableBackBuffer) {
@@ -928,10 +947,19 @@ bool InitEngine(HWND hWnd, int width, int height, bool fullscreen, bool lockable
     LoadWaitCursor();
     HCURSOR waitCursor = g_hWaitCursor;
     if (waitCursor == NULL) {
+#ifdef PIRATES_LINUX
+        waitCursor = SdlLoadCursor(IDC_WAIT);
+#else
         waitCursor = LoadCursorA(NULL, IDC_WAIT);
+#endif
     }
+#ifdef PIRATES_LINUX
+    HCURSOR previousCursor = SdlGetCursor();
+    SdlSetCursor(waitCursor);
+#else
     HCURSOR previousCursor = GetCursor();
     SetCursor(waitCursor);
+#endif
     if (g_textFormatter.LoadTokens("Text.INI")) {
         g_textFormatter.m_output = g_strBuffer;
         g_textFormatter.m_outputSize = sizeof(g_strBuffer);
@@ -942,10 +970,20 @@ bool InitEngine(HWND hWnd, int width, int height, bool fullscreen, bool lockable
         DWORD directXVersion;
         GetDirectXVersion(&directXVersion);
         if (directXVersion < DIRECTX_VERSION_9_0C) {
+#ifdef PIRATES_LINUX
+            SdlMessageBox(
+                        g_textFormatter.SetText("Pirates! requires DirectX 9.0c.  Please Install and try again."), NULL,
+                        MB_OK);
+#else
             MessageBoxA(g_app.m_hWnd,
                         g_textFormatter.SetText("Pirates! requires DirectX 9.0c.  Please Install and try again."), NULL,
                         MB_OK);
+#endif
+#ifdef PIRATES_LINUX
+            SdlSetCursor(previousCursor);
+#else
             SetCursor(previousCursor);
+#endif
             return false;
         }
         {
@@ -963,11 +1001,19 @@ bool InitEngine(HWND hWnd, int width, int height, bool fullscreen, bool lockable
                 "Unable to initialize DirectX.\n\nView the readme file for possible solutions to this error.");
 #endif
             text = g_strBuffer;
+#ifdef PIRATES_LINUX
+            SdlMessageBox(text.m_chars, caption.m_chars, MB_OK);
+#else
             MessageBoxA(hWnd, text.m_chars, caption.m_chars, MB_OK);
+#endif
             ShutdownAssetIndexes();
             DestroyRenderer();
         }
+#ifdef PIRATES_LINUX
+        SdlSetCursor(previousCursor);
+#else
         SetCursor(previousCursor);
+#endif
         return false;
     }
     SetGamma(g_gamma);
@@ -1083,7 +1129,11 @@ bool InitEngine(HWND hWnd, int width, int height, bool fullscreen, bool lockable
     g_shaderChoices[SHADER_CHOICE_ENVIRONMENT_MAP] = new EnvironmentMapShaderChoice;
     LoadWakeSettings("Wake.ini");
     spFog = NULL;
+#ifdef PIRATES_LINUX
+    SdlSetCursor(previousCursor);
+#else
     SetCursor(previousCursor);
+#endif
     return true;
 }
 
@@ -1159,17 +1209,30 @@ static bool s_bInSizeMove;     // the player is dragging the window's border or 
 static void FitWindowToResolution(int width, int height) {
     HWND hWnd = g_app.m_hWnd;
     RECT client;
+#ifdef PIRATES_LINUX
+    SdlGetClientRect(&client);
+#else
     GetClientRect(hWnd, &client);
+#endif
     if (client.right == width && client.bottom == height) {
         return;
     }
     s_bFittingWindow = true;
+#ifdef PIRATES_LINUX
+    if (SdlIsMaximized()) {
+        SdlShowWindow(SW_RESTORE);
+#else
     if (IsZoomed(hWnd)) {
         ShowWindow(hWnd, SW_RESTORE);
+#endif
     }
+#ifdef PIRATES_LINUX
+    SdlPlaceWindow(0, 0, width, height, false, true);
+#else
     SIZE frame;
     GetFrameForClient(hWnd, g_app.m_windowStyle, g_app.m_windowExStyle, width, height, &frame);
     SetWindowPos(hWnd, NULL, 0, 0, frame.cx, frame.cy, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+#endif
     s_bFittingWindow = false;
 }
 
@@ -1179,11 +1242,19 @@ static void FitWindowToResolution(int width, int height) {
 // during a drag: Windows' modal sizing loop holds the thread.
 static void OnWindowResized(HWND hWnd) {
     if (g_windowMode != WMODE_Windowed || s_bFittingWindow || s_bInSizeMove || g_spRenderer == NULL ||
+#ifdef PIRATES_LINUX
+        SdlIsMinimized()) {
+#else
         IsIconic(hWnd)) {
+#endif
         return;
     }
     RECT client;
+#ifdef PIRATES_LINUX
+    SdlGetClientRect(&client);
+#else
     GetClientRect(hWnd, &client);
+#endif
     if (client.right <= 0 || client.bottom <= 0 ||
         (client.right == g_windowWidth && client.bottom == g_windowHeight)) {
         return;
@@ -1238,6 +1309,13 @@ void SetResolution(int width, int height) {
         if (g_windowMode == WMODE_Windowed) {
             FitWindowToResolution(width, height);
         } else if (g_windowMode == WMODE_Exclusive) {
+#ifdef PIRATES_LINUX
+            RECT monitor;
+            if (!SdlGetMonitorRects(SdlMonitorOfWindow(), &monitor, NULL)) {
+                SetRect(&monitor, 0, 0, width, height);
+            }
+            SdlPlaceWindow(monitor.left, monitor.top, width, height, true, true);
+#else
             SIZE frame;
             GetFrameForClient(g_app.m_hWnd, g_app.m_windowStyle, g_app.m_windowExStyle, width, height, &frame);
             MONITORINFO monitor;
@@ -1246,6 +1324,7 @@ void SetResolution(int width, int height) {
                 SetRect(&monitor.rcMonitor, 0, 0, width, height);
             }
             MoveWindow(g_app.m_hWnd, monitor.rcMonitor.left, monitor.rcMonitor.top, frame.cx, frame.cy, TRUE);
+#endif
         }
 #else
         RECT window;
@@ -1308,7 +1387,11 @@ static LPARAM ScaleMouseToBackBuffer(HWND hWnd, UINT msg, LPARAM lParam) {
         return lParam;
     }
     RECT client;
+#ifdef PIRATES_LINUX
+    SdlGetClientRect(&client);
+#else
     GetClientRect(hWnd, &client);
+#endif
     if (client.right <= 0 || client.bottom <= 0 ||
         (client.right == g_windowWidth && client.bottom == g_windowHeight)) {
         return lParam;
@@ -1316,12 +1399,20 @@ static LPARAM ScaleMouseToBackBuffer(HWND hWnd, UINT msg, LPARAM lParam) {
     POINT point = {(short)LOWORD(lParam), (short)HIWORD(lParam)};
     bool onScreen = msg == WM_MOUSEWHEEL || msg == WM_MOUSEHWHEEL;
     if (onScreen) {
+#ifdef PIRATES_LINUX
+        SdlScreenToClient(&point);
+#else
         ScreenToClient(hWnd, &point);
+#endif
     }
     point.x = MulDiv(point.x, g_windowWidth, client.right);
     point.y = MulDiv(point.y, g_windowHeight, client.bottom);
     if (onScreen) {
+#ifdef PIRATES_LINUX
+        SdlClientToScreen(&point);
+#else
         ClientToScreen(hWnd, &point);
+#endif
     }
     return MAKELPARAM(point.x, point.y);
 }
@@ -1409,7 +1500,11 @@ void PiratesApp::OnSessionLogon() {
 // ---- The program
 
 int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine, int nShowCmd) {
+#ifdef PIRATES_LINUX
+    bool numLockOn = (SdlKeyToggle(VK_NUMLOCK) & 1) != 0 && SdlKeyState(VK_NUMLOCK) == 0;
+#else
     bool numLockOn = (GetKeyState(VK_NUMLOCK) & 1) != 0 && GetAsyncKeyState(VK_NUMLOCK) == 0;
+#endif
     HANDLE exe = CreateFileA(__argv[0], GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
     GetFileTime(exe, NULL, NULL, &g_exeFileTime);
     FormatFileTime(&g_exeFileTime, g_buildVersion);
@@ -1423,11 +1518,19 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
 #ifdef PIRATES_MODERN
     // The release is unpacked into the game's folder; everything below reads the install's Assets\ from here.
     if (GetFileAttributesA("Assets\\Pak0.FPK") == INVALID_FILE_ATTRIBUTES) {
+#ifdef PIRATES_LINUX
+        SdlMessageBox(
+                    "Assets\\Pak0.FPK was not found beside this program.\n\nUnpack this release into the folder of "
+                    "an installed Sid Meier's Pirates! (the one that holds Pirates!.exe and Assets) and run it from "
+                    "there.",
+                    "Sid Meier's Pirates!", MB_OK | MB_ICONERROR);
+#else
         MessageBoxA(NULL,
                     "Assets\\Pak0.FPK was not found beside this program.\n\nUnpack this release into the folder of "
                     "an installed Sid Meier's Pirates! (the one that holds Pirates!.exe and Assets) and run it from "
                     "there.",
                     "Sid Meier's Pirates!", MB_OK | MB_ICONERROR);
+#endif
         return 1;
     }
     ResolveConfigPath();
@@ -1458,7 +1561,11 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
         g_bClipCursor = false;
     }
 #endif
+#ifdef PIRATES_LINUX
+    HICON icon = NULL;
+#else
     HICON icon = LoadIconA(hInstance, "PiratesIcon");
+#endif
 #ifdef PIRATES_MODERN
     // A test run beside the user's own game: no single-instance check (it would bring that game's window forward).
     if (g_app.Create(g_bHeadlessTest ? NULL : "Sid Meier's Pirates! 21031", g_windowTitle, hInstance, g_windowWidth,

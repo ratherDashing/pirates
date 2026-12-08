@@ -30,6 +30,9 @@
 #include "sailing/SailingLoop.h"
 #include "terrain/LandscapeConfig.h"
 #include "ui/FFont.h"
+#ifdef PIRATES_LINUX
+#include "platform/SdlHost.h"
+#endif
 
 static const unsigned int s_landShade = 0x80000000;  // the half-transparent black behind the banners
 static const int s_landBannerHeight = 24;
@@ -461,9 +464,17 @@ void DrawLandBattle()
             }
             g_clickRegionCount = 0;
             DrawLandModifierKeys();
+#ifdef PIRATES_LINUX
+            if (SdlKeyState(VK_CONTROL)) {
+#else
             if (GetAsyncKeyState(VK_CONTROL)) {
+#endif
                 DrawKeypad(s_landKeyFire, 0, KPM_LandBattleTurn);
+#ifdef PIRATES_LINUX
+            } else if (SdlKeyState(VK_SHIFT)) {
+#else
             } else if (GetAsyncKeyState(VK_SHIFT)) {
+#endif
                 DrawKeypad(g_landFireTargetCount < 2 ? s_landKeyNextTarget : 0, 0, KPM_LandBattleS);
             } else {
                 if (g_landFireTargetCount == 0) {

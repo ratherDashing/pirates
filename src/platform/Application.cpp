@@ -10,6 +10,9 @@
 
 #ifdef PIRATES_MODERN
 #include <shellscalingapi.h>
+#ifdef PIRATES_LINUX
+#include "platform/SdlHost.h"
+#endif
 #endif
 
 #ifndef WM_WTSSESSION_CHANGE
@@ -76,6 +79,16 @@ int GameApp::Run() {
     MSG msg;
     msg.message = WM_USER;
     do {
+#ifdef PIRATES_LINUX
+        if (SdlPollMessage(&msg)) {
+            if (msg.message == WM_QUIT) {
+                break;
+            }
+            WndProc(msg.hwnd, msg.message, msg.wParam, msg.lParam);
+        } else if (!m_bQuitting) {
+            if (m_bLoggedOff) {
+                SdlWaitMessage();
+#else
         if (PeekMessageA(&msg, NULL, 0, 0, PM_REMOVE)) {
             if (msg.message == WM_QUIT) {
                 break;
@@ -85,6 +98,7 @@ int GameApp::Run() {
         } else if (!m_bQuitting) {
             if (m_bLoggedOff) {
                 WaitMessage();
+#endif
             } else if (!Idle()) {
                 Quit(0);
             }
@@ -107,8 +121,17 @@ void GameApp::Quit(int exitCode) {
 #ifdef PIRATES_MODERN
         m_exitCode = exitCode;
 #endif
+#ifdef PIRATES_LINUX
+        // What DestroyWindow does on Windows: the window's last message, then the window.
+        if (m_hWnd != NULL && g_pApp != NULL) {
+            WndProc(m_hWnd, WM_DESTROY, 0, 0);
+        }
+        SdlDestroyWindow();
+        SdlPostQuit(exitCode);
+#else
         DestroyWindow(m_hWnd);
         PostQuitMessage(exitCode);
+#endif
     }
     g_pApp = NULL;
 }
@@ -147,7 +170,10 @@ void GameApp::GetWindowSize(SIZE* windowSize, int clientWidth, int clientHeight)
     rect.top = 0;
     rect.right = clientWidth;
     rect.bottom = clientHeight;
+#ifndef PIRATES_LINUX
+    // (On Linux a window is its client area: the frame around it is the window manager's.)
     AdjustWindowRectEx(&rect, m_windowStyle, FALSE, m_windowExStyle);
+#endif
     windowSize->cx = rect.right - rect.left;
     windowSize->cy = rect.bottom - rect.top;
 }
@@ -280,7 +306,38 @@ void GameApp::OnCreate() {
 
 // ---- The game window
 
-#ifdef PIRATES_MODERN
+#ifdef PIRATES_LINUX
+int GetMonitorList(HMONITOR* monitors, int capacity) {
+    return SdlGetMonitors(monitors, capacity);
+}
+
+HMONITOR GetGameMonitor() {
+    HMONITOR monitors[MONITOR_LIST_CAPACITY];
+    int count = GetMonitorList(monitors, MONITOR_LIST_CAPACITY);
+    if (g_monitor >= 1 && g_monitor <= count) {
+        return monitors[g_monitor - 1];
+    }
+    return count > 0 ? monitors[0] : SdlMonitorOfWindow();
+}
+
+void GetFrameForClient(HWND, DWORD, DWORD, int clientWidth, int clientHeight, SIZE* frame) {
+    frame->cx = clientWidth;
+    frame->cy = clientHeight;
+}
+
+void ClipCursorToWindow(HWND, bool clip) {
+    if (g_bHeadlessTest) {
+        return;
+    }
+    if (clip && g_bClipCursor && g_windowMode != WMODE_Windowed) {
+        SdlConfineMouse(true);
+        s_bCursorClipped = true;
+    } else if (s_bCursorClipped) {
+        SdlConfineMouse(false);
+        s_bCursorClipped = false;
+    }
+}
+#elif defined(PIRATES_MODERN)
 static void GetMonitorRect(HMONITOR monitor, RECT* rect) {
     MONITORINFO info;
     info.cbSize = sizeof(info);
@@ -381,6 +438,9 @@ void ClipCursorToWindow(HWND hWnd, bool clip) {
         s_bCursorClipped = false;
     }
 }
+#endif
+
+#ifdef PIRATES_MODERN
 
 // The game is active while the application has the foreground and its window is not minimised. The original
 // follows WM_ACTIVATE alone, which also comes when a window of the game's own (a message box) takes the activation,
@@ -403,6 +463,48 @@ static void SetGameActive(HWND hWnd, bool active) {
 }
 #endif
 
+#ifdef PIRATES_LINUX
+// The same three kinds of window as on Windows, made with SDL. m_windowStyle is kept up as the Windows build has
+// it, for the code that asks it what kind of window this is.
+bool CreateGameWindow(GameApp* app, HINSTANCE hInstance, const char* title, int clientWidth, int clientHeight, HICON,
+                      HICON, bool fullscreen) {
+    app->m_windowExStyle = WS_EX_APPWINDOW;
+    app->m_windowStyle =
+        fullscreen ? WS_POPUP | WS_VISIBLE : WS_VISIBLE | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX;
+    RECT monitor;
+    RECT work;
+    if (!SdlGetMonitorRects(GetGameMonitor(), &monitor, &work)) {
+        SetRect(&monitor, 0, 0, clientWidth, clientHeight);
+        work = monitor;
+    }
+    RECT frame;
+    bool bordered = false;
+    if (g_windowMode == WMODE_Borderless) {
+        // The whole monitor, whatever the resolution: Present stretches the back buffer to the window.
+        frame = monitor;
+    } else if (fullscreen) {
+        // Exclusive: the device takes the monitor (DXVK switches the window to full screen); it starts there.
+        SetRect(&frame, monitor.left, monitor.top, monitor.left + clientWidth, monitor.top + clientHeight);
+    } else {
+        // A resizable window, centred on the monitor's work area.
+        app->m_windowStyle |= WS_THICKFRAME;
+        bordered = true;
+        int x = work.left + (clientWidth < work.right - work.left ? (work.right - work.left - clientWidth) / 2 : 0);
+        int y = work.top + (clientHeight < work.bottom - work.top ? (work.bottom - work.top - clientHeight) / 2 : 0);
+        SetRect(&frame, x, y, x + clientWidth, y + clientHeight);
+    }
+    // A scripted run's window is never shown.
+    app->m_hWnd = SdlCreateWindow(title, &frame, bordered, bordered, g_bHeadlessTest);
+    if (app->m_hWnd != NULL) {
+        app->m_hInstance = hInstance;
+        if (bordered) {
+            // The game's smallest resolution is the smallest the window can be dragged to.
+            SdlSetMinimumSize(MIN_WINDOW_CLIENT_WIDTH, MIN_WINDOW_CLIENT_HEIGHT);
+        }
+    }
+    return app->m_hWnd != NULL;
+}
+#else
 bool CreateGameWindow(GameApp* app, HINSTANCE hInstance, const char* title, int clientWidth, int clientHeight,
                       HICON icon, HICON smallIcon, bool fullscreen) {
     WNDCLASSEXA windowClass;
@@ -478,6 +580,7 @@ bool CreateGameWindow(GameApp* app, HINSTANCE hInstance, const char* title, int 
     }
     return app->m_hWnd != NULL;
 }
+#endif
 
 typedef BOOL(WINAPI* WtsUnRegisterSessionNotificationFn)(HWND hWnd);
 
@@ -507,7 +610,11 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 #ifdef PIRATES_MODERN
     case WM_ACTIVATEAPP:
         s_bAppForeground = wParam != FALSE;
+#ifdef PIRATES_LINUX
+        SetGameActive(hWnd, s_bAppForeground && !SdlIsMinimized());
+#else
         SetGameActive(hWnd, s_bAppForeground && !IsIconic(hWnd));
+#endif
         return 0;
     case WM_ACTIVATE:
         SetGameActive(hWnd, s_bAppForeground && HIWORD(wParam) == 0);
@@ -523,12 +630,21 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         // The desktop's resolution changed: a borderless window covers its monitor again.
         if (g_windowMode == WMODE_Borderless) {
             RECT frame;
+#ifdef PIRATES_LINUX
+            if (SdlGetMonitorRects(SdlMonitorOfWindow(), &frame, NULL)) {
+                SdlPlaceWindow(frame.left, frame.top, frame.right - frame.left, frame.bottom - frame.top, true, true);
+            }
+#else
             GetWindowRect(hWnd, &frame);
             GetMonitorRect(MonitorFromWindow(hWnd, MONITOR_DEFAULTTOPRIMARY), &frame);
             SetWindowPos(hWnd, NULL, frame.left, frame.top, frame.right - frame.left, frame.bottom - frame.top,
                          SWP_NOZORDER | SWP_NOACTIVATE);
+#endif
         }
         break;
+#ifndef PIRATES_LINUX
+    // (Sizes are pixels throughout on Linux, and the smallest size is the window's own property there:
+    // CreateGameWindow.)
     case WM_DPICHANGED:
         // A window moved to a monitor of another scale (or the scale changed) keeps its client area's size in pixels,
         // which is the back buffer's: only the frame takes the new DPI, at the position Windows suggests. A borderless
@@ -555,6 +671,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             return 0;
         }
         break;
+#endif
 #else
     case WM_ACTIVATE:
         if (LOWORD(wParam) != WA_INACTIVE && HIWORD(wParam) == 0) {
@@ -588,5 +705,9 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         }
         break;
     }
+#ifdef PIRATES_LINUX
+    return 0;
+#else
     return DefWindowProcA(hWnd, msg, wParam, lParam);
+#endif
 }

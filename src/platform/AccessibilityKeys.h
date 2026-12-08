@@ -10,12 +10,14 @@ struct AccessibilityKeys {
 
     AccessibilityKeys();
     ~AccessibilityKeys() {
+#ifndef PIRATES_LINUX
         if (mouseKeys.cbSize != 0) {
             SystemParametersInfoA(SPI_SETMOUSEKEYS, sizeof(mouseKeys), &mouseKeys, SPIF_SENDCHANGE);
         }
         if (stickyKeys.cbSize != 0) {
             SystemParametersInfoA(SPI_SETSTICKYKEYS, sizeof(stickyKeys), &stickyKeys, SPIF_SENDCHANGE);
         }
+#endif
     }
 };
 

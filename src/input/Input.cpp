@@ -47,6 +47,9 @@
 #include "ui/FxWidgets.h"
 #include "ui/MessageBox.h"
 #include "menu/PauseMenu.h"
+#ifdef PIRATES_LINUX
+#include "platform/SdlHost.h"
+#endif
 
 short g_clickRegionY1[CLICK_REGION_MAX];
 short g_clickRegionX1[CLICK_REGION_MAX];
@@ -225,7 +228,11 @@ bool FilterInputMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
     case WM_KEYDOWN:
         g_lastVKeyPressed = wParam;
 #ifdef PIRATES_MODERN
+#ifdef PIRATES_LINUX
+        s_keyDownTimeMs = (unsigned int)SdlMessageTime();
+#else
         s_keyDownTimeMs = (unsigned int)GetMessageTime();
+#endif
         s_bKeyDownRepeat = (lParam & (1 << 30)) != 0;
 #endif
         break;
@@ -306,7 +313,11 @@ bool FilterInputMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
     default:
         return false;
     }
+#ifdef PIRATES_LINUX
+    if ((SdlKeyToggle(VK_NUMLOCK) & 1) != 0 && SdlKeyState(VK_NUMLOCK) == 0) {
+#else
     if ((GetKeyState(VK_NUMLOCK) & 1) != 0 && GetAsyncKeyState(VK_NUMLOCK) == 0) {
+#endif
         SetNumLock(false);
     }
     if (button != 0 || g_mouseDown != s_mouseButtons) {
@@ -325,8 +336,13 @@ bool FilterInputMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
 #endif
         g_lastVKeyPressed = button;
         s_mouseClick = button;
+#ifdef PIRATES_LINUX
+        s_mouseCtrl = HIBYTE(SdlKeyState(VK_CONTROL));
+        s_mouseShift = HIBYTE(SdlKeyState(VK_SHIFT));
+#else
         s_mouseCtrl = HIBYTE(GetAsyncKeyState(VK_CONTROL));
         s_mouseShift = HIBYTE(GetAsyncKeyState(VK_SHIFT));
+#endif
     }
     if (s_bForceEscape) {
         g_lastCharTyped = '\x1b';
@@ -1325,7 +1341,11 @@ static int GetBoundKey(int key, const char* inputType) {
         g_gameKeyToBoundKey->GetAt(name, key);
     }
     if (key < INPUT_KEY_VIRTUAL) {
+#ifdef PIRATES_LINUX
+        key = SdlVkKeyScan((CHAR)key);
+#else
         key = VkKeyScanA((CHAR)key);
+#endif
     }
     return key & 0xff;
 }
@@ -1334,13 +1354,21 @@ static int GetBoundKey(int key, const char* inputType) {
 // The WASD key map binds the arrows' held reads to letters, which takes them off the arrow keys and the number pad
 // (Num Lock is kept off, so its 8 4 6 2 are the arrows); in that scheme they are read as well.
 static bool IsArrowHeldBesides(int arrow) {
+#ifdef PIRATES_LINUX
+    return g_controlScheme == CTRL_SCHEME_Wasd && SdlKeyState(arrow) < 0;
+#else
     return g_controlScheme == CTRL_SCHEME_Wasd && GetAsyncKeyState(arrow) < 0;
+#endif
 }
 #endif
 
 float GetInputAxis(int key, const char* inputType) {
     if (key == INPUT_AXIS_X) {
+#ifdef PIRATES_LINUX
+        if (SdlKeyState(GetBoundKey(INPUT_KEY_VIRTUAL + VK_RIGHT, inputType)) < 0) {
+#else
         if (GetAsyncKeyState(GetBoundKey(INPUT_KEY_VIRTUAL + VK_RIGHT, inputType)) < 0) {
+#endif
             return 1.0f;
         }
 #ifdef PIRATES_MODERN
@@ -1348,7 +1376,11 @@ float GetInputAxis(int key, const char* inputType) {
             return 1.0f;
         }
 #endif
+#ifdef PIRATES_LINUX
+        if (SdlKeyState(GetBoundKey(INPUT_KEY_VIRTUAL + VK_LEFT, inputType)) < 0) {
+#else
         if (GetAsyncKeyState(GetBoundKey(INPUT_KEY_VIRTUAL + VK_LEFT, inputType)) < 0) {
+#endif
             return -1.0f;
         }
 #ifdef PIRATES_MODERN
@@ -1368,7 +1400,11 @@ float GetInputAxis(int key, const char* inputType) {
         return g_gamepads.pads[g_activeGamepadPort].channels[GPAD_LEFT_X].value;
     }
     if (key == INPUT_AXIS_Y) {
+#ifdef PIRATES_LINUX
+        if (SdlKeyState(GetBoundKey(INPUT_KEY_VIRTUAL + VK_UP, inputType)) < 0) {
+#else
         if (GetAsyncKeyState(GetBoundKey(INPUT_KEY_VIRTUAL + VK_UP, inputType)) < 0) {
+#endif
             return 1.0f;
         }
 #ifdef PIRATES_MODERN
@@ -1376,7 +1412,11 @@ float GetInputAxis(int key, const char* inputType) {
             return 1.0f;
         }
 #endif
+#ifdef PIRATES_LINUX
+        if (SdlKeyState(GetBoundKey(INPUT_KEY_VIRTUAL + VK_DOWN, inputType)) < 0) {
+#else
         if (GetAsyncKeyState(GetBoundKey(INPUT_KEY_VIRTUAL + VK_DOWN, inputType)) < 0) {
+#endif
             return -1.0f;
         }
 #ifdef PIRATES_MODERN
@@ -1413,7 +1453,11 @@ float GetInputAxis(int key, const char* inputType) {
     }
     if (key == INPUT_KEY_VIRTUAL + VK_SHIFT) {
         const GamepadInput& pad = g_gamepads.pads[g_activeGamepadPort];
+#ifdef PIRATES_LINUX
+        if (SdlKeyState(VK_SHIFT) < 0 || pad.channels[GPAD_LEFT_TRIGGER].value != 0.0f
+#else
         if (GetAsyncKeyState(VK_SHIFT) < 0 || pad.channels[GPAD_LEFT_TRIGGER].value != 0.0f
+#endif
             || pad.channels[GPAD_RIGHT_TRIGGER].value != 0.0f) {
             return 1.0f;
         }
@@ -1428,7 +1472,11 @@ float GetInputAxis(int key, const char* inputType) {
     if (key > INPUT_KEY_VIRTUAL + 0xff) {
         return 0.0f;
     }
+#ifdef PIRATES_LINUX
+    if (SdlKeyState(key - INPUT_KEY_VIRTUAL) < 0) {
+#else
     if (GetAsyncKeyState(key - INPUT_KEY_VIRTUAL) < 0) {
+#endif
         return 1.0f;
     }
     return 0.0f;
@@ -1464,37 +1512,63 @@ static void ShowKeyHistory(int key) {
 // The arrow keys (Shift + up or down: up), the left mouse button (turns) and the right one (forward and back) move
 // the free camera.
 static void UpdateFreeCamera() {
+#ifdef PIRATES_LINUX
+    if (SdlKeyState(VK_LBUTTON) != 0) {
+#else
     if (GetAsyncKeyState(VK_LBUTTON) != 0) {
+#endif
         g_freeCameraAngles[0] += (int)((g_cursorX - s_freeCameraLastX) / 2 * ANGLE_UNITS_PER_DEGREE);
         g_freeCameraAngles[1] += (int)((g_cursorY - s_freeCameraLastY) / 2 * ANGLE_UNITS_PER_DEGREE);
     }
+#ifdef PIRATES_LINUX
+    if (SdlKeyState(VK_RBUTTON) != 0) {
+#else
     if (GetAsyncKeyState(VK_RBUTTON) != 0) {
+#endif
         NiPoint3 forward;
         g_spCamera->GetRotate().GetCol(0, forward);
         float dy = (float)(g_cursorY - s_freeCameraLastY);
         g_freeCameraPosition -= forward * dy * 2.0f;
     }
+#ifdef PIRATES_LINUX
+    if (SdlKeyState(VK_UP) != 0) {
+        if (SdlKeyState(VK_SHIFT) != 0) {
+#else
     if (GetAsyncKeyState(VK_UP) != 0) {
         if (GetAsyncKeyState(VK_SHIFT) != 0) {
+#endif
             g_freeCameraPosition.z += FREE_CAMERA_STEP;
         } else {
             NiPoint3 forward;
             g_spCamera->GetRotate().GetCol(0, forward);
             g_freeCameraPosition += forward * FREE_CAMERA_STEP * 2.0f;
         }
+#ifdef PIRATES_LINUX
+    } else if (SdlKeyState(VK_DOWN) != 0) {
+        if (SdlKeyState(VK_SHIFT) != 0) {
+#else
     } else if (GetAsyncKeyState(VK_DOWN) != 0) {
         if (GetAsyncKeyState(VK_SHIFT) != 0) {
+#endif
             g_freeCameraPosition.z += FREE_CAMERA_STEP;
         } else {
             NiPoint3 forward;
             g_spCamera->GetRotate().GetCol(0, forward);
             g_freeCameraPosition -= forward * FREE_CAMERA_STEP * 2.0f;
         }
+#ifdef PIRATES_LINUX
+    } else if (SdlKeyState(VK_LEFT) != 0) {
+#else
     } else if (GetAsyncKeyState(VK_LEFT) != 0) {
+#endif
         NiPoint3 right;
         g_spCamera->GetRotate().GetCol(2, right);
         g_freeCameraPosition -= right * FREE_CAMERA_STEP * 2.0f;
+#ifdef PIRATES_LINUX
+    } else if (SdlKeyState(VK_RIGHT) != 0) {
+#else
     } else if (GetAsyncKeyState(VK_RIGHT) != 0) {
+#endif
         NiPoint3 right;
         g_spCamera->GetRotate().GetCol(2, right);
         g_freeCameraPosition += right * FREE_CAMERA_STEP * 2.0f;
@@ -1516,20 +1590,36 @@ int GetRawInput(const char* inputType) {
         }
         MSG msg;
         for (;;) {
+#ifdef PIRATES_LINUX
+            if (SdlPollMessage(&msg)) {
+#else
             if (PeekMessageA(&msg, NULL, 0, 0, PM_REMOVE)) {
+#endif
                 if (msg.message == WM_QUIT) {
+#ifdef PIRATES_LINUX
+                    SdlPostQuit(msg.wParam);
+#else
                     PostQuitMessage(msg.wParam);
+#endif
                     return 0;
                 }
+#ifdef PIRATES_LINUX
+                WndProc(msg.hwnd, msg.message, msg.wParam, msg.lParam);
+#else
                 TranslateMessage(&msg);
                 DispatchMessageA(&msg);
+#endif
                 messages++;
             }
             if (!g_app.m_bLoggedOff) {
                 break;
             }
             if (!g_bQuitting) {
+#ifdef PIRATES_LINUX
+                SdlWaitMessage();
+#else
                 WaitMessage();
+#endif
             }
             if (!g_app.m_bLoggedOff || g_bQuitting) {
                 break;

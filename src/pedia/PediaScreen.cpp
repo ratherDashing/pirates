@@ -10,6 +10,9 @@
 #include "menu/PauseMenu.h"
 #include "pedia/PediaText.h"
 #include "render/HudDraw.h"
+#ifdef PIRATES_LINUX
+#include "platform/SdlHost.h"
+#endif
 
 // The index page's text: the letters at 100 percent (the selected one at PEDIA_SELECTED_LETTER_SIZE), the titles at
 // PEDIA_TEXT_SIZE in the columns from PEDIA_INDEX_TOP down.
@@ -105,14 +108,22 @@ void Pedia::HandleIndexInput(int input) {
         }
         break;
     case INPUT_KEY_VIRTUAL + VK_PRIOR:
+#ifdef PIRATES_LINUX
+        if (SdlKeyState(VK_SHIFT)) {
+#else
         if (GetAsyncKeyState(VK_SHIFT)) {
+#endif
             HistoryForward();
         } else {
             ShowNext(PEDIA_PAGE_INDEX);
         }
         break;
     case INPUT_KEY_VIRTUAL + VK_HOME:
+#ifdef PIRATES_LINUX
+        if (SdlKeyState(VK_SHIFT)) {
+#else
         if (GetAsyncKeyState(VK_SHIFT)) {
+#endif
             HistoryBack();
         } else {
             ShowPrevious(PEDIA_PAGE_INDEX);

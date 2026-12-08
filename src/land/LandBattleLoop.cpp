@@ -36,6 +36,9 @@
 #include "render/Widescreen.h"
 #include "sailing/SailingLoop.h"
 #include "ui/FxWidgets.h"
+#ifdef PIRATES_LINUX
+#include "platform/SdlHost.h"
+#endif
 
 static const int s_landMessageFrames = 100;
 #ifndef PIRATES_MODERN
@@ -180,7 +183,11 @@ DuelOutcome RunLandBattle(int city)
             }
             g_clickButton = CB_None;
         }
+#ifdef PIRATES_LINUX
+        if (SdlKeyState(VK_SHIFT) != 0 && key != 'P' && key != 'W' && key != 'Q' && key != '!' && key != 'T') {
+#else
         if (GetAsyncKeyState(VK_SHIFT) != 0 && key != 'P' && key != 'W' && key != 'Q' && key != '!' && key != 'T') {
+#endif
             key += s_landKeyShift;
         }
 
@@ -224,7 +231,11 @@ DuelOutcome RunLandBattle(int city)
                     // Right click: the hint about the party's unit in the cell (not with Ctrl), a step or charge into
                     // a cell next to the selected unit, else the target in the cell, or the hint about the enemy.
                     if (g_landUnits[0][own].gridX == gridX && g_landUnits[0][own].gridY == gridY &&
+#ifdef PIRATES_LINUX
+                        SdlKeyState(VK_CONTROL) == 0) {
+#else
                         GetAsyncKeyState(VK_CONTROL) == 0) {
+#endif
                         ShowLandUnitHint(g_landUnits[0][own].type, true);
                     } else {
                         if (g_landSelectedUnit != LAND_NO_UNIT) {

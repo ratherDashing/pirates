@@ -396,7 +396,13 @@ static void GetGamepadChanges(DWORD* insertions, DWORD* removals) {
     }
     bool portFreed = false;
     SDL_Event event;
+#ifdef PIRATES_LINUX
+    // The window's events are in the same queue here (platform/SdlHost takes those): only pads coming and going.
+    SDL_PumpEvents();
+    while (SDL_PeepEvents(&event, 1, SDL_GETEVENT, SDL_EVENT_GAMEPAD_ADDED, SDL_EVENT_GAMEPAD_REMOVED) > 0) {
+#else
     while (SDL_PollEvent(&event)) {
+#endif
         if (event.type == SDL_EVENT_GAMEPAD_ADDED) {
             int port = OpenSdlGamepad(event.gdevice.which);
             if (port >= 0) {

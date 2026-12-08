@@ -43,6 +43,9 @@
 #include "sneak/SneakSupport.h"
 #include "ui/MessageBox.h"
 #include "ui/PadGlyphs.h"
+#ifdef PIRATES_LINUX
+#include "platform/SdlHost.h"
+#endif
 #ifdef PIRATES_MODERN
 #include "ui/PadLegend.h"
 #endif
@@ -311,7 +314,11 @@ static __forceinline void PlaceSneakPlayer(HCURSOR waitCursor)
 {
     SneakActor& player = g_sneakActors[SNEAK_PLAYER];
     for (;;) {
+#ifdef PIRATES_LINUX
+        SdlSetCursor(waitCursor);
+#else
         SetCursor(waitCursor);
+#endif
         GenerateSneakMap();
         memset(g_sneakReached, 0, sizeof(g_sneakReached));
         g_sneakFloodLimit = -1;
@@ -564,10 +571,19 @@ int SneakAroundTown(int cityIndex, eNation nation, int variant, int bEscapingPri
     }
     HCURSOR waitCursor = g_hWaitCursor;
     if (waitCursor == NULL) {
+#ifdef PIRATES_LINUX
+        waitCursor = SdlLoadCursor(IDC_WAIT);
+#else
         waitCursor = LoadCursorA(NULL, IDC_WAIT);
+#endif
     }
+#ifdef PIRATES_LINUX
+    HCURSOR previousCursor = SdlGetCursor();
+    SdlSetCursor(waitCursor);
+#else
     HCURSOR previousCursor = GetCursor();
     SetCursor(waitCursor);
+#endif
     int result;
     {
         SetUpSneakScene();
@@ -692,7 +708,11 @@ int SneakAroundTown(int cityIndex, eNation nation, int variant, int bEscapingPri
         int drawMode = SDM_NEAR_CELLS;
         g_sneakLastNearestGuardDistance = 0;
         bool done = false;
+#ifdef PIRATES_LINUX
+        SdlSetCursor(previousCursor);
+#else
         SetCursor(previousCursor);
+#endif
 #ifdef PIRATES_MODERN
         // The scene has no keypad to name the pad's buttons (sneak/SneakSupport.cpp reads the stick and triggers).
         PadLegendScope legend("<LS> Move   <LT> <RT> Run   <START> Menu");
@@ -862,7 +882,11 @@ int SneakAroundTown(int cityIndex, eNation nation, int variant, int bEscapingPri
         }
         result = g_sneakAlert <= s_sneakAlertPrison;
     }
+#ifdef PIRATES_LINUX
+    SdlSetCursor(previousCursor);
+#else
     SetCursor(previousCursor);
+#endif
 #ifdef PIRATES_MODERN
     ironManScene.Result(result, g_sneakDestination, false);
 #endif

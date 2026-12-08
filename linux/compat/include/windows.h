@@ -12,8 +12,3 @@ inline BOOL GetMonitorInfoA(HMONITOR monitor, MONITORINFOEXA* info) {
     return GetMonitorInfoA(monitor, (LPMONITORINFO)info);
 }
 #endif
-
-// Not Windows': keys a scripted run holds, asked by GetAsyncKeyState before the keyboard (linux/winshim/user.cpp).
-#ifdef __cplusplus
-void PiratesSetAsyncKeyStateHook(SHORT (*hook)(int key));
-#endif

@@ -52,6 +52,9 @@
 #include "ui/MapScreen.h"
 #include "ui/MessageBox.h"
 #include "ui/PadGlyphs.h"
+#ifdef PIRATES_LINUX
+#include "platform/SdlHost.h"
+#endif
 #ifdef PIRATES_MODERN
 #include "core/FrameTime.h"
 #include "ui/PadLegend.h"
@@ -354,14 +357,27 @@ int DoShipBattleCore(int forReal)
     g_cameraTargetX = 17000;
     HCURSOR waitCursor = g_hWaitCursor;
     if (waitCursor == NULL) {
+#ifdef PIRATES_LINUX
+        waitCursor = SdlLoadCursor(IDC_WAIT);
+#else
         waitCursor = LoadCursorA(NULL, IDC_WAIT);
+#endif
     }
+#ifdef PIRATES_LINUX
+    HCURSOR oldCursor = SdlGetCursor();
+    SdlSetCursor(waitCursor);
+#else
     HCURSOR oldCursor = GetCursor();
     SetCursor(waitCursor);
+#endif
     g_bRealShipBattle = forReal;
     if (!forReal) {
         g_windFromHeading = ANGLE_QUARTER_TURN;
+#ifdef PIRATES_LINUX
+        SdlSetCursor(oldCursor);
+#else
         SetCursor(oldCursor);
+#endif
         g_textFormatter.SetText("Pirates!! Console Ship Battle");
         g_hudTextSize = 150;
         DrawHudText(NULL, g_strBuffer, g_hudWidth / 2, g_hudHeight / 2, g_hudTextSize, -1,
@@ -411,7 +427,11 @@ int DoShipBattleCore(int forReal)
         g_difficulty = ShowMessageBox(g_hudWidth / 4, g_hudHeight / 2, "outrun.pcx", 0, (unsigned long)-1,
                                              NULL, NULL, -1, 0, 0);
         if (g_difficulty == -1) {
+#ifdef PIRATES_LINUX
+            SdlSetCursor(oldCursor);
+#else
             SetCursor(oldCursor);
+#endif
             return 1;
         }
         g_pWater->Show();
@@ -429,7 +449,11 @@ int DoShipBattleCore(int forReal)
     int result;
     for (;;) {
         SceneModelPtr spBoardingFade;
+#ifdef PIRATES_LINUX
+        SdlSetCursor(waitCursor);
+#else
         SetCursor(waitCursor);
+#endif
         g_crewRescued = 0;
         g_boardingCounter = 0;
         BeginBattleScene();
@@ -639,7 +663,11 @@ int DoShipBattleCore(int forReal)
         }
         g_bKeepBattleModels = 0;
         g_sinkingShipType = ST_None;
+#ifdef PIRATES_LINUX
+        SdlSetCursor(oldCursor);
+#else
         SetCursor(oldCursor);
+#endif
         g_shipBattleOutcome = SBO_Undecided;
         g_unusedBattleX = -1;
 
@@ -2651,6 +2679,10 @@ int DoShipBattleCore(int forReal)
             break;
         }
     }
+#ifdef PIRATES_LINUX
+    SdlSetCursor(oldCursor);
+#else
     SetCursor(oldCursor);
+#endif
     return result;
 }

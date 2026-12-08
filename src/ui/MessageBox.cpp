@@ -25,6 +25,9 @@
 #include "render/Widescreen.h"
 #include "sailing/WorldLocations.h"
 #include "ui/FFont.h"
+#ifdef PIRATES_LINUX
+#include "platform/SdlHost.h"
+#endif
 #ifdef PIRATES_MODERN
 #include "ui/PadGlyphs.h"
 #include "ui/PadLegend.h"
@@ -454,10 +457,19 @@ int ShowMessageBox(int x, int y, const char* image, unsigned int disabledOptions
 {
     HCURSOR waitCursor = g_hWaitCursor;
     if (waitCursor == NULL) {
+#ifdef PIRATES_LINUX
+        waitCursor = SdlLoadCursor(IDC_WAIT);
+#else
         waitCursor = LoadCursorA(NULL, IDC_WAIT);
+#endif
     }
+#ifdef PIRATES_LINUX
+    HCURSOR previousCursor = SdlGetCursor();
+    SdlSetCursor(waitCursor);
+#else
     HCURSOR previousCursor = GetCursor();
     SetCursor(waitCursor);
+#endif
 
     char* lines[s_messageBoxMaxLines] = {0};
     int lineCount = 0;
@@ -570,7 +582,11 @@ int ShowMessageBox(int x, int y, const char* image, unsigned int disabledOptions
         highlighted = defaultOption;
     }
     FlushInput();
+#ifdef PIRATES_LINUX
+    SdlSetCursor(previousCursor);
+#else
     SetCursor(previousCursor);
+#endif
 #ifdef PIRATES_MODERN
     // The pad's legend (ui/PadLegend.h): a choice, or a message to go on from; a timed message closes itself.
     // The main menu (the box with the notice) has nowhere to go back to: its Escape only opens it again.
@@ -884,6 +900,10 @@ done:
     FlushInput();
     spBox = NULL;
     spPicture = NULL;
+#ifdef PIRATES_LINUX
+    SdlSetCursor(previousCursor);
+#else
     SetCursor(previousCursor);
+#endif
     return result;
 }
