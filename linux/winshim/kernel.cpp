@@ -1,19 +1,18 @@
-// kernel32: files, time, threads and what they wait on, as far as the game and the engine call it.
-#include <dirent.h>
-#include <dlfcn.h>
-#include <errno.h>
+// kernel32: files, time, threads and what they wait on, as far as the game and the engine call it, on SDL3.
+// What SDL has no call for stays on POSIX, each with a note where it is: cutting a file's length, creating a file
+// only if it is not there, mapping a file into memory, the lock file behind a named mutex and the current directory.
+// Nothing here needs SDL_Init: global objects of the game and the engine come here before main.
+#include <SDL3/SDL.h>
+
+#include <ctype.h>
 #include <fcntl.h>
-#include <fnmatch.h>
-#include <pthread.h>
-#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
-#include <time.h>
 #include <unistd.h>
 
-#include <atomic>
-#include <condition_variable>
-#include <mutex>
 #include <string>
 #include <vector>
 
@@ -32,18 +31,41 @@ struct HandleObject {
     virtual ~HandleObject() {}
 };
 
-static std::mutex s_waitLock;
-static std::condition_variable s_waitChanged;
+namespace {
+
+struct WaitState {
+    SDL_Mutex* lock;
+    SDL_Condition* changed;
+};
+
+// Made at the first use, which can be in a constructor of a global object.
+WaitState& Waiting() {
+    static WaitState s_state = {SDL_CreateMutex(), SDL_CreateCondition()};
+    return s_state;
+}
+
+struct WaitLock {
+    WaitLock() { SDL_LockMutex(Waiting().lock); }
+    ~WaitLock() { SDL_UnlockMutex(Waiting().lock); }
+};
+
+void WakeWaiters() {
+    SDL_BroadcastCondition(Waiting().changed);
+}
+
+}  // namespace
 
 struct FileObject : HandleObject {
-    int fd;
-    FileObject() : HandleObject(HANDLE_File), fd(-1) {}
+    SDL_IOStream* stream;
+    std::string path;  // SDL asks for times by name
+    // SDL's file is the C library's: between a write and a read of one stream there must be a seek.
+    enum { DID_Nothing, DID_Read, DID_Write } last;
+    FileObject() : HandleObject(HANDLE_File), stream(NULL), last(DID_Nothing) {}
 };
 
 struct MappingObject : HandleObject {
     int fd;
-    bool writable;
-    MappingObject() : HandleObject(HANDLE_Mapping), fd(-1), writable(false) {}
+    MappingObject() : HandleObject(HANDLE_Mapping), fd(-1) {}
 };
 
 struct EventObject : HandleObject {
@@ -53,9 +75,9 @@ struct EventObject : HandleObject {
 };
 
 struct MutexObject : HandleObject {
-    pthread_t owner;
+    SDL_ThreadID owner;
     int count;
-    MutexObject() : HandleObject(HANDLE_Mutex), owner(), count(0) {}
+    MutexObject() : HandleObject(HANDLE_Mutex), owner(0), count(0) {}
 };
 
 struct SemaphoreObject : HandleObject {
@@ -65,29 +87,31 @@ struct SemaphoreObject : HandleObject {
 };
 
 struct ThreadObject : HandleObject {
-    pthread_t thread;
     LPTHREAD_START_ROUTINE start;
     void* argument;
     DWORD id;
     DWORD exitCode;
     bool finished;
     int suspendCount;
-    std::atomic<int> references;
-    ThreadObject() : HandleObject(HANDLE_Thread), thread(), start(NULL), argument(NULL), id(0), exitCode(STILL_ACTIVE),
-                     finished(false), suspendCount(0), references(2) {}
+    int priority;
+    SDL_AtomicInt references;  // the handle and the running thread
+    ThreadObject() : HandleObject(HANDLE_Thread), start(NULL), argument(NULL), id(0), exitCode(STILL_ACTIVE),
+                     finished(false), suspendCount(0), priority(THREAD_PRIORITY_NORMAL) {
+        SDL_SetAtomicInt(&references, 2);
+    }
 };
 
 struct TimerObject : HandleObject {
-    struct timespec due;
+    Uint64 due;  // on NanosecondsNow's clock
     bool set;
-    TimerObject() : HandleObject(HANDLE_Timer), due(), set(false) {}
+    TimerObject() : HandleObject(HANDLE_Timer), due(0), set(false) {}
 };
 
 struct FindObject : HandleObject {
-    DIR* dir;
     std::string directory;
-    std::string pattern;
-    FindObject() : HandleObject(HANDLE_Find), dir(NULL) {}
+    std::vector<std::string> names;
+    size_t next;
+    FindObject() : HandleObject(HANDLE_Find), next(0) {}
 };
 
 static HandleObject* ObjectOf(HANDLE handle) {
@@ -112,34 +136,45 @@ void WINAPI SetLastError(DWORD error) {
     t_lastError = error;
 }
 
-static DWORD ErrorFromErrno() {
-    switch (errno) {
-    case ENOENT:
-    case ENOTDIR:
-        return ERROR_FILE_NOT_FOUND;
-    case EACCES:
-    case EPERM:
-    case EROFS:
-        return ERROR_ACCESS_DENIED;
-    case EEXIST:
-        return ERROR_FILE_EXISTS;
-    case ENOSPC:
-        return ERROR_DISK_FULL;
-    default:
-        return ERROR_GEN_FAILURE;
-    }
-}
-
 // ---- Files
 
-static const long long TICKS_PER_SECOND = 10000000LL;
-static const long long EPOCH_DIFFERENCE = 11644473600LL;  // 1601 to 1970, in seconds
+static bool PathExists(const std::string& path) {
+    return SDL_GetPathInfo(path.c_str(), NULL);
+}
 
-static FILETIME FileTimeOf(const struct timespec& time) {
-    long long ticks = (time.tv_sec + EPOCH_DIFFERENCE) * TICKS_PER_SECOND + time.tv_nsec / 100;
+static std::string ParentOf(const std::string& path) {
+    size_t slash = path.rfind('/');
+    return slash == std::string::npos ? "." : slash == 0 ? "/" : path.substr(0, slash);
+}
+
+// SDL says in words why a file could not be made; the code the game may look at is worked out from what is there.
+static DWORD ErrorOfCreating(const std::string& path) {
+    return PathExists(path) ? ERROR_FILE_EXISTS : PathExists(ParentOf(path)) ? ERROR_ACCESS_DENIED : ERROR_PATH_NOT_FOUND;
+}
+
+// POSIX: SDL has no "create, unless it is there" (CREATE_NEW, GetTempFileName).
+static bool CreateExclusively(const std::string& path) {
+    int fd = open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
+    if (fd < 0) {
+        return false;
+    }
+    close(fd);
+    return true;
+}
+
+// POSIX: the descriptor under SDL's stream, for the two things SDL cannot do with a file (its length, mapping it).
+static int DescriptorOf(FileObject* file) {
+    SDL_FlushIO(file->stream);
+    return (int)SDL_GetNumberProperty(SDL_GetIOProperties(file->stream), SDL_PROP_IOSTREAM_FILE_DESCRIPTOR_NUMBER, -1);
+}
+
+static FILETIME FileTimeOf(SDL_Time time) {
+    Uint32 low;
+    Uint32 high;
+    SDL_TimeToWindows(time, &low, &high);
     FILETIME result;
-    result.dwLowDateTime = (DWORD)ticks;
-    result.dwHighDateTime = (DWORD)(ticks >> 32);
+    result.dwLowDateTime = low;
+    result.dwHighDateTime = high;
     return result;
 }
 
@@ -149,40 +184,51 @@ static long long TicksOf(const FILETIME* time) {
 
 HANDLE WINAPI CreateFileA(LPCSTR name, DWORD access, DWORD share, LPSECURITY_ATTRIBUTES, DWORD disposition, DWORD flags,
                           HANDLE) {
-    int mode = (access & GENERIC_WRITE) != 0 ? ((access & GENERIC_READ) != 0 ? O_RDWR : O_WRONLY) : O_RDONLY;
-    switch (disposition) {
-    case CREATE_NEW:
-        mode |= O_CREAT | O_EXCL;
-        break;
-    case CREATE_ALWAYS:
-        mode |= O_CREAT | O_TRUNC;
-        break;
-    case OPEN_ALWAYS:
-        mode |= O_CREAT;
-        break;
-    case TRUNCATE_EXISTING:
-        mode |= O_TRUNC;
-        break;
-    default:
-        break;
-    }
     std::string path = UnixPath(name);
-    int fd = open(path.c_str(), mode | O_CLOEXEC, 0644);
-    if (fd < 0) {
-        SetLastError(ErrorFromErrno());
-        return INVALID_HANDLE_VALUE;
-    }
-    struct stat info;
-    if (fstat(fd, &info) == 0 && S_ISDIR(info.st_mode)) {
-        close(fd);
+    SDL_PathInfo info;
+    bool exists = SDL_GetPathInfo(path.c_str(), &info);
+    if (exists && info.type == SDL_PATHTYPE_DIRECTORY) {
         SetLastError(ERROR_ACCESS_DENIED);
         return INVALID_HANDLE_VALUE;
     }
+    // An existing file is opened "r+b" for writing (it keeps its contents), a new or emptied one "w+b".
+    const char* mode = (access & GENERIC_WRITE) != 0 ? "r+b" : "rb";
+    switch (disposition) {
+    case CREATE_NEW:
+        if (!CreateExclusively(path)) {
+            SetLastError(ErrorOfCreating(path));
+            return INVALID_HANDLE_VALUE;
+        }
+        mode = "r+b";
+        break;
+    case CREATE_ALWAYS:
+        mode = "w+b";
+        break;
+    case OPEN_ALWAYS:
+        mode = exists ? "r+b" : "w+b";
+        break;
+    case TRUNCATE_EXISTING:
+        mode = "w+b";
+        // fall through
+    default:
+        if (!exists) {
+            SetLastError(PathExists(ParentOf(path)) ? ERROR_FILE_NOT_FOUND : ERROR_PATH_NOT_FOUND);
+            return INVALID_HANDLE_VALUE;
+        }
+        break;
+    }
+    SDL_IOStream* stream = SDL_IOFromFile(path.c_str(), mode);
+    if (stream == NULL) {
+        SetLastError(exists || PathExists(ParentOf(path)) ? ERROR_ACCESS_DENIED : ERROR_PATH_NOT_FOUND);
+        return INVALID_HANDLE_VALUE;
+    }
     if ((flags & FILE_FLAG_DELETE_ON_CLOSE) != 0) {
-        unlink(path.c_str());
+        // The name goes now; the open file lives until it is closed.
+        SDL_RemovePath(path.c_str());
     }
     FileObject* file = new FileObject;
-    file->fd = fd;
+    file->stream = stream;
+    file->path = path;
     SetLastError(ERROR_SUCCESS);
     return (HANDLE)file;
 }
@@ -196,20 +242,21 @@ BOOL WINAPI ReadFile(HANDLE handle, LPVOID buffer, DWORD count, LPDWORD read, LP
         SetLastError(ERROR_INVALID_HANDLE);
         return FALSE;
     }
+    if (file->last == FileObject::DID_Write) {
+        SDL_SeekIO(file->stream, 0, SDL_IO_SEEK_CUR);
+    }
+    file->last = FileObject::DID_Read;
     size_t total = 0;
     while (total < count) {
-        ssize_t got = ::read(file->fd, (char*)buffer + total, count - total);
-        if (got < 0) {
-            if (errno == EINTR) {
-                continue;
-            }
-            SetLastError(ErrorFromErrno());
-            return FALSE;
-        }
+        size_t got = SDL_ReadIO(file->stream, (char*)buffer + total, count - total);
         if (got == 0) {
             break;
         }
-        total += (size_t)got;
+        total += got;
+    }
+    if (total < count && SDL_GetIOStatus(file->stream) == SDL_IO_STATUS_ERROR) {
+        SetLastError(ERROR_READ_FAULT);
+        return FALSE;
     }
     if (read != NULL) {
         *read = (DWORD)total;
@@ -226,20 +273,17 @@ BOOL WINAPI WriteFile(HANDLE handle, LPCVOID buffer, DWORD count, LPDWORD writte
         SetLastError(ERROR_INVALID_HANDLE);
         return FALSE;
     }
-    size_t total = 0;
-    while (total < count) {
-        ssize_t put = ::write(file->fd, (const char*)buffer + total, count - total);
-        if (put < 0) {
-            if (errno == EINTR) {
-                continue;
-            }
-            SetLastError(ErrorFromErrno());
-            return FALSE;
-        }
-        total += (size_t)put;
+    if (file->last == FileObject::DID_Read) {
+        SDL_SeekIO(file->stream, 0, SDL_IO_SEEK_CUR);
     }
+    file->last = FileObject::DID_Write;
+    size_t put = SDL_WriteIO(file->stream, buffer, count);
     if (written != NULL) {
-        *written = (DWORD)total;
+        *written = (DWORD)put;
+    }
+    if (put < count) {
+        SetLastError(ERROR_WRITE_FAULT);
+        return FALSE;
     }
     return TRUE;
 }
@@ -250,12 +294,14 @@ BOOL WINAPI SetFilePointerEx(HANDLE handle, LARGE_INTEGER distance, PLARGE_INTEG
         SetLastError(ERROR_INVALID_HANDLE);
         return FALSE;
     }
-    off_t position = lseek(file->fd, distance.QuadPart,
-                           method == FILE_BEGIN ? SEEK_SET : method == FILE_CURRENT ? SEEK_CUR : SEEK_END);
+    Sint64 position = SDL_SeekIO(file->stream, distance.QuadPart,
+                                 method == FILE_BEGIN ? SDL_IO_SEEK_SET
+                                 : method == FILE_CURRENT ? SDL_IO_SEEK_CUR : SDL_IO_SEEK_END);
     if (position < 0) {
         SetLastError(ERROR_NEGATIVE_SEEK);
         return FALSE;
     }
+    file->last = FileObject::DID_Nothing;
     if (newPosition != NULL) {
         newPosition->QuadPart = position;
     }
@@ -278,55 +324,52 @@ DWORD WINAPI SetFilePointer(HANDLE handle, LONG distance, LPLONG distanceHigh, D
 
 DWORD WINAPI GetFileSize(HANDLE handle, LPDWORD sizeHigh) {
     FileObject* file = ObjectOf<FileObject>(handle, HANDLE_File);
-    struct stat info;
-    if (file == NULL || fstat(file->fd, &info) != 0) {
+    Sint64 size = file != NULL ? SDL_GetIOSize(file->stream) : -1;
+    if (size < 0) {
         SetLastError(ERROR_INVALID_HANDLE);
         return INVALID_FILE_SIZE;
     }
+    file->last = FileObject::DID_Nothing;  // SDL seeks to the end and back to measure
     if (sizeHigh != NULL) {
-        *sizeHigh = (DWORD)((unsigned long long)info.st_size >> 32);
+        *sizeHigh = (DWORD)((unsigned long long)size >> 32);
     }
     SetLastError(ERROR_SUCCESS);
-    return (DWORD)info.st_size;
+    return (DWORD)size;
 }
 
+// POSIX: SDL cannot cut or extend a file.
 BOOL WINAPI SetEndOfFile(HANDLE handle) {
     FileObject* file = ObjectOf<FileObject>(handle, HANDLE_File);
-    return file != NULL && ftruncate(file->fd, lseek(file->fd, 0, SEEK_CUR)) == 0;
+    if (file == NULL) {
+        return FALSE;
+    }
+    Sint64 position = SDL_TellIO(file->stream);
+    return position >= 0 && ftruncate(DescriptorOf(file), position) == 0;
 }
 
 BOOL WINAPI FlushFileBuffers(HANDLE handle) {
     FileObject* file = ObjectOf<FileObject>(handle, HANDLE_File);
-    return file != NULL && fsync(file->fd) == 0;
+    return file != NULL && SDL_FlushIO(file->stream);
 }
 
 BOOL WINAPI GetFileTime(HANDLE handle, LPFILETIME creation, LPFILETIME access, LPFILETIME write) {
     FileObject* file = ObjectOf<FileObject>(handle, HANDLE_File);
-    struct stat info;
-    if (file == NULL || fstat(file->fd, &info) != 0) {
-        FILETIME zero = {0, 0};
-        if (creation != NULL) {
-            *creation = zero;
-        }
-        if (access != NULL) {
-            *access = zero;
-        }
-        if (write != NULL) {
-            *write = zero;
-        }
-        SetLastError(ERROR_INVALID_HANDLE);
-        return FALSE;
-    }
+    SDL_PathInfo info = {};
+    bool ok = file != NULL && SDL_GetPathInfo(file->path.c_str(), &info);
+    FILETIME zero = {0, 0};
     if (creation != NULL) {
-        *creation = FileTimeOf(info.st_ctim);
+        *creation = ok ? FileTimeOf(info.create_time) : zero;
     }
     if (access != NULL) {
-        *access = FileTimeOf(info.st_atim);
+        *access = ok ? FileTimeOf(info.access_time) : zero;
     }
     if (write != NULL) {
-        *write = FileTimeOf(info.st_mtim);
+        *write = ok ? FileTimeOf(info.modify_time) : zero;
     }
-    return TRUE;
+    if (!ok) {
+        SetLastError(ERROR_INVALID_HANDLE);
+    }
+    return ok;
 }
 
 LONG WINAPI CompareFileTime(const FILETIME* a, const FILETIME* b) {
@@ -335,75 +378,54 @@ LONG WINAPI CompareFileTime(const FILETIME* a, const FILETIME* b) {
     return left < right ? -1 : left > right ? 1 : 0;
 }
 
-static void SystemTimeOf(const struct tm& parts, int milliseconds, LPSYSTEMTIME out) {
-    out->wYear = (WORD)(parts.tm_year + 1900);
-    out->wMonth = (WORD)(parts.tm_mon + 1);
-    out->wDayOfWeek = (WORD)parts.tm_wday;
-    out->wDay = (WORD)parts.tm_mday;
-    out->wHour = (WORD)parts.tm_hour;
-    out->wMinute = (WORD)parts.tm_min;
-    out->wSecond = (WORD)parts.tm_sec;
-    out->wMilliseconds = (WORD)milliseconds;
+static void SystemTimeOf(SDL_Time time, bool local, LPSYSTEMTIME out) {
+    SDL_DateTime parts = {};
+    SDL_TimeToDateTime(time, &parts, local);
+    out->wYear = (WORD)parts.year;
+    out->wMonth = (WORD)parts.month;
+    out->wDayOfWeek = (WORD)parts.day_of_week;
+    out->wDay = (WORD)parts.day;
+    out->wHour = (WORD)parts.hour;
+    out->wMinute = (WORD)parts.minute;
+    out->wSecond = (WORD)parts.second;
+    out->wMilliseconds = (WORD)(parts.nanosecond / 1000000);
 }
 
 BOOL WINAPI FileTimeToSystemTime(const FILETIME* fileTime, LPSYSTEMTIME systemTime) {
-    long long ticks = TicksOf(fileTime);
-    time_t seconds = (time_t)(ticks / TICKS_PER_SECOND - EPOCH_DIFFERENCE);
-    struct tm parts;
-    gmtime_r(&seconds, &parts);
-    SystemTimeOf(parts, (int)(ticks % TICKS_PER_SECOND / 10000), systemTime);
+    SystemTimeOf(SDL_TimeFromWindows(fileTime->dwLowDateTime, fileTime->dwHighDateTime), false, systemTime);
     return TRUE;
 }
 
 BOOL WINAPI FileTimeToLocalFileTime(const FILETIME* utc, LPFILETIME local) {
-    long long ticks = TicksOf(utc);
-    time_t seconds = (time_t)(ticks / TICKS_PER_SECOND - EPOCH_DIFFERENCE);
-    struct tm parts;
-    localtime_r(&seconds, &parts);
-    ticks += (long long)parts.tm_gmtoff * TICKS_PER_SECOND;
+    SDL_DateTime parts = {};
+    SDL_TimeToDateTime(SDL_TimeFromWindows(utc->dwLowDateTime, utc->dwHighDateTime), &parts, true);
+    long long ticks = TicksOf(utc) + (long long)parts.utc_offset * 10000000LL;
     local->dwLowDateTime = (DWORD)ticks;
     local->dwHighDateTime = (DWORD)(ticks >> 32);
     return TRUE;
 }
 
 void WINAPI GetSystemTime(LPSYSTEMTIME out) {
-    struct timespec now;
-    clock_gettime(CLOCK_REALTIME, &now);
-    struct tm parts;
-    gmtime_r(&now.tv_sec, &parts);
-    SystemTimeOf(parts, (int)(now.tv_nsec / 1000000), out);
+    SDL_Time now = 0;
+    SDL_GetCurrentTime(&now);
+    SystemTimeOf(now, false, out);
 }
 
 void WINAPI GetLocalTime(LPSYSTEMTIME out) {
-    struct timespec now;
-    clock_gettime(CLOCK_REALTIME, &now);
-    struct tm parts;
-    localtime_r(&now.tv_sec, &parts);
-    SystemTimeOf(parts, (int)(now.tv_nsec / 1000000), out);
+    SDL_Time now = 0;
+    SDL_GetCurrentTime(&now);
+    SystemTimeOf(now, true, out);
 }
 
-static struct tm TmOf(const SYSTEMTIME* time) {
-    struct tm parts = {};
-    if (time == NULL) {
-        time_t now = ::time(NULL);
-        localtime_r(&now, &parts);
-        return parts;
-    }
-    parts.tm_year = time->wYear - 1900;
-    parts.tm_mon = time->wMonth - 1;
-    parts.tm_mday = time->wDay;
-    parts.tm_hour = time->wHour;
-    parts.tm_min = time->wMinute;
-    parts.tm_sec = time->wSecond;
-    parts.tm_wday = time->wDayOfWeek;
-    return parts;
-}
-
-// The saved game list shows these; the locale's own short date and time are what Windows gives with no format.
+// The saved game list shows these; with no format Windows gives the user's short date and time, here always these.
 int WINAPI GetDateFormatA(LCID, DWORD, const SYSTEMTIME* time, LPCSTR, LPSTR out, int size) {
-    struct tm parts = TmOf(time);
+    SYSTEMTIME now;
+    if (time == NULL) {
+        GetLocalTime(&now);
+        time = &now;
+    }
     char text[64];
-    strftime(text, sizeof(text), "%Y-%m-%d", &parts);
+    snprintf(text, sizeof(text), "%04d-%02d-%02d", time->wYear, time->wMonth, time->wDay);
     if (size == 0) {
         return (int)strlen(text) + 1;
     }
@@ -412,9 +434,17 @@ int WINAPI GetDateFormatA(LCID, DWORD, const SYSTEMTIME* time, LPCSTR, LPSTR out
 }
 
 int WINAPI GetTimeFormatA(LCID, DWORD flags, const SYSTEMTIME* time, LPCSTR, LPSTR out, int size) {
-    struct tm parts = TmOf(time);
+    SYSTEMTIME now;
+    if (time == NULL) {
+        GetLocalTime(&now);
+        time = &now;
+    }
     char text[64];
-    strftime(text, sizeof(text), (flags & TIME_NOSECONDS) != 0 ? "%H:%M" : "%H:%M:%S", &parts);
+    if ((flags & TIME_NOSECONDS) != 0) {
+        snprintf(text, sizeof(text), "%02d:%02d", time->wHour, time->wMinute);
+    } else {
+        snprintf(text, sizeof(text), "%02d:%02d:%02d", time->wHour, time->wMinute, time->wSecond);
+    }
     if (size == 0) {
         return (int)strlen(text) + 1;
     }
@@ -423,67 +453,96 @@ int WINAPI GetTimeFormatA(LCID, DWORD flags, const SYSTEMTIME* time, LPCSTR, LPS
 }
 
 DWORD WINAPI GetFileAttributesA(LPCSTR name) {
-    struct stat info;
-    if (stat(UnixPath(name).c_str(), &info) != 0) {
-        SetLastError(ErrorFromErrno());
+    SDL_PathInfo info;
+    if (!SDL_GetPathInfo(UnixPath(name).c_str(), &info)) {
+        SetLastError(ERROR_FILE_NOT_FOUND);
         return INVALID_FILE_ATTRIBUTES;
     }
-    DWORD attributes = S_ISDIR(info.st_mode) ? FILE_ATTRIBUTE_DIRECTORY : FILE_ATTRIBUTE_NORMAL;
-    if (access(UnixPath(name).c_str(), W_OK) != 0) {
-        attributes |= FILE_ATTRIBUTE_READONLY;
-    }
-    return attributes;
+    return info.type == SDL_PATHTYPE_DIRECTORY ? FILE_ATTRIBUTE_DIRECTORY : FILE_ATTRIBUTE_NORMAL;
 }
 
 BOOL WINAPI CreateDirectoryA(LPCSTR name, LPSECURITY_ATTRIBUTES) {
-    if (mkdir(UnixPath(name).c_str(), 0755) != 0) {
-        SetLastError(errno == EEXIST ? ERROR_ALREADY_EXISTS : ErrorFromErrno());
+    std::string path = UnixPath(name);
+    while (path.size() > 1 && path.back() == '/') {
+        path.pop_back();
+    }
+    // SDL makes the parents too and is content with a directory that is there: Windows is neither.
+    if (PathExists(path)) {
+        SetLastError(ERROR_ALREADY_EXISTS);
+        return FALSE;
+    }
+    if (!PathExists(ParentOf(path))) {
+        SetLastError(ERROR_PATH_NOT_FOUND);
+        return FALSE;
+    }
+    if (!SDL_CreateDirectory(path.c_str())) {
+        SetLastError(ERROR_ACCESS_DENIED);
         return FALSE;
     }
     return TRUE;
 }
 
 BOOL WINAPI DeleteFileA(LPCSTR name) {
-    if (unlink(UnixPath(name).c_str()) != 0) {
-        SetLastError(ErrorFromErrno());
+    std::string path = UnixPath(name);
+    SDL_PathInfo info;
+    // SDL removes directories as well, and a name that is not there is no error to it.
+    if (!SDL_GetPathInfo(path.c_str(), &info)) {
+        SetLastError(ERROR_FILE_NOT_FOUND);
+        return FALSE;
+    }
+    if (info.type == SDL_PATHTYPE_DIRECTORY || !SDL_RemovePath(path.c_str())) {
+        SetLastError(ERROR_ACCESS_DENIED);
         return FALSE;
     }
     return TRUE;
 }
 
+// SDL_CopyFile has no progress to report and nothing to stop it: the copy with either is made in pieces here.
 BOOL WINAPI CopyFileExA(LPCSTR from, LPCSTR to, LPPROGRESS_ROUTINE progress, LPVOID context, LPBOOL cancel,
                         DWORD flags) {
-    int in = open(UnixPath(from).c_str(), O_RDONLY | O_CLOEXEC);
-    if (in < 0) {
-        SetLastError(ErrorFromErrno());
+    std::string source = UnixPath(from);
+    std::string target = UnixPath(to);
+    if (!PathExists(source)) {
+        SetLastError(ERROR_FILE_NOT_FOUND);
         return FALSE;
     }
-    int out = open(UnixPath(to).c_str(),
-                   O_WRONLY | O_CREAT | O_CLOEXEC | ((flags & COPY_FILE_FAIL_IF_EXISTS) != 0 ? O_EXCL : O_TRUNC), 0644);
-    if (out < 0) {
-        SetLastError(ErrorFromErrno());
-        close(in);
+    if ((flags & COPY_FILE_FAIL_IF_EXISTS) != 0 && PathExists(target)) {
+        SetLastError(ERROR_FILE_EXISTS);
         return FALSE;
     }
-    struct stat info;
-    fstat(in, &info);
+    if (progress == NULL && cancel == NULL) {
+        if (!SDL_CopyFile(source.c_str(), target.c_str())) {
+            SetLastError(ERROR_ACCESS_DENIED);
+            return FALSE;
+        }
+        return TRUE;
+    }
+    SDL_IOStream* in = SDL_IOFromFile(source.c_str(), "rb");
+    SDL_IOStream* out = in != NULL ? SDL_IOFromFile(target.c_str(), "wb") : NULL;
+    if (out == NULL) {
+        if (in != NULL) {
+            SDL_CloseIO(in);
+        }
+        SetLastError(ERROR_ACCESS_DENIED);
+        return FALSE;
+    }
     LARGE_INTEGER total;
-    total.QuadPart = info.st_size;
+    total.QuadPart = SDL_GetIOSize(in);
     LARGE_INTEGER done;
     done.QuadPart = 0;
     std::vector<char> buffer(1 << 20);
     bool ok = true;
     for (;;) {
-        ssize_t got = read(in, buffer.data(), buffer.size());
-        if (got <= 0) {
-            ok = got == 0;
+        size_t got = SDL_ReadIO(in, buffer.data(), buffer.size());
+        if (got == 0) {
+            ok = SDL_GetIOStatus(in) != SDL_IO_STATUS_ERROR;
             break;
         }
-        if (write(out, buffer.data(), (size_t)got) != got) {
+        if (SDL_WriteIO(out, buffer.data(), got) != got) {
             ok = false;
             break;
         }
-        done.QuadPart += got;
+        done.QuadPart += (long long)got;
         if (progress != NULL) {
             DWORD answer = progress(total, done, total, done, 1, CALLBACK_CHUNK_FINISHED, NULL, NULL, context);
             if (answer == PROGRESS_CANCEL || answer == PROGRESS_STOP) {
@@ -496,10 +555,11 @@ BOOL WINAPI CopyFileExA(LPCSTR from, LPCSTR to, LPPROGRESS_ROUTINE progress, LPV
             break;
         }
     }
-    close(in);
-    close(out);
+    SDL_CloseIO(in);
+    // The last of the data is written at the close.
+    ok = SDL_CloseIO(out) && ok;
     if (!ok) {
-        unlink(UnixPath(to).c_str());
+        SDL_RemovePath(target.c_str());
         SetLastError(ERROR_REQUEST_ABORTED);
     }
     return ok;
@@ -510,47 +570,28 @@ BOOL WINAPI CopyFileA(LPCSTR from, LPCSTR to, BOOL failIfExists) {
 }
 
 static bool NextFound(FindObject* find, LPWIN32_FIND_DATAA data) {
-    while (struct dirent* entry = readdir(find->dir)) {
-        if (fnmatch(find->pattern.c_str(), entry->d_name, FNM_CASEFOLD) != 0) {
-            continue;
-        }
-        struct stat info;
-        if (stat((find->directory + "/" + entry->d_name).c_str(), &info) != 0) {
+    while (find->next < find->names.size()) {
+        const std::string& name = find->names[find->next++];
+        SDL_PathInfo info;
+        if (!SDL_GetPathInfo((find->directory + "/" + name).c_str(), &info)) {
             continue;
         }
         memset(data, 0, sizeof(*data));
-        data->dwFileAttributes = S_ISDIR(info.st_mode) ? FILE_ATTRIBUTE_DIRECTORY : FILE_ATTRIBUTE_NORMAL;
-        data->ftCreationTime = FileTimeOf(info.st_ctim);
-        data->ftLastAccessTime = FileTimeOf(info.st_atim);
-        data->ftLastWriteTime = FileTimeOf(info.st_mtim);
-        data->nFileSizeHigh = (DWORD)((unsigned long long)info.st_size >> 32);
-        data->nFileSizeLow = (DWORD)info.st_size;
-        snprintf(data->cFileName, sizeof(data->cFileName), "%s", entry->d_name);
+        data->dwFileAttributes = info.type == SDL_PATHTYPE_DIRECTORY ? FILE_ATTRIBUTE_DIRECTORY : FILE_ATTRIBUTE_NORMAL;
+        data->ftCreationTime = FileTimeOf(info.create_time);
+        data->ftLastAccessTime = FileTimeOf(info.access_time);
+        data->ftLastWriteTime = FileTimeOf(info.modify_time);
+        data->nFileSizeHigh = (DWORD)(info.size >> 32);
+        data->nFileSizeLow = (DWORD)info.size;
+        snprintf(data->cFileName, sizeof(data->cFileName), "%s", name.c_str());
         return true;
     }
     return false;
 }
 
 HANDLE WINAPI FindFirstFileA(LPCSTR pattern, LPWIN32_FIND_DATAA data) {
-    std::string path = pattern;
-    for (char& c : path) {
-        if (c == '\\') {
-            c = '/';
-        }
-    }
-    size_t slash = path.rfind('/');
     FindObject* find = new FindObject;
-    find->directory = slash == std::string::npos ? "." : UnixPath(path.substr(0, slash + 1).c_str());
-    find->pattern = slash == std::string::npos ? path : path.substr(slash + 1);
-    // "*.*" is every name on Windows, with a dot or without.
-    if (find->pattern == "*.*") {
-        find->pattern = "*";
-    }
-    find->dir = opendir(find->directory.c_str());
-    if (find->dir == NULL || !NextFound(find, data)) {
-        if (find->dir != NULL) {
-            closedir(find->dir);
-        }
+    if (!FindFiles(pattern, &find->directory, &find->names) || !NextFound(find, data)) {
         delete find;
         SetLastError(ERROR_FILE_NOT_FOUND);
         return INVALID_HANDLE_VALUE;
@@ -572,22 +613,15 @@ BOOL WINAPI FindClose(HANDLE handle) {
     if (find == NULL) {
         return FALSE;
     }
-    closedir(find->dir);
     delete find;
     return TRUE;
 }
 
 UINT WINAPI GetTempFileNameA(LPCSTR directory, LPCSTR prefix, UINT unique, LPSTR out) {
-    static std::atomic<unsigned> s_counter(0);
     for (int attempt = 0; attempt < 1000; ++attempt) {
-        unsigned number = unique != 0 ? unique : ((unsigned)getpid() * 31 + ++s_counter) & 0xffff;
+        unsigned number = unique != 0 ? unique : (unsigned)SDL_rand(0xffff) + 1;
         snprintf(out, MAX_PATH, "%s\\%.3s%04X.tmp", directory, prefix, number);
-        if (unique != 0) {
-            return number;
-        }
-        int fd = open(UnixPath(out).c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
-        if (fd >= 0) {
-            close(fd);
+        if (unique != 0 || CreateExclusively(UnixPath(out))) {
             return number;
         }
     }
@@ -595,9 +629,15 @@ UINT WINAPI GetTempFileNameA(LPCSTR directory, LPCSTR prefix, UINT unique, LPSTR
 }
 
 DWORD WINAPI GetCurrentDirectoryA(DWORD size, LPSTR out) {
-    char unixPath[4096];
-    if (getcwd(unixPath, sizeof(unixPath)) == NULL) {
+    char* current = SDL_GetCurrentDirectory();
+    if (current == NULL) {
         return 0;
+    }
+    std::string unixPath = current;
+    SDL_free(current);
+    // SDL ends it with a separator; Windows does not, but for a drive's root.
+    while (unixPath.size() > 1 && unixPath.back() == '/') {
+        unixPath.pop_back();
     }
     std::string path = WindowsPath(unixPath);
     if (path.size() + 1 > size) {
@@ -607,28 +647,32 @@ DWORD WINAPI GetCurrentDirectoryA(DWORD size, LPSTR out) {
     return (DWORD)path.size();
 }
 
+// POSIX: SDL reads the current directory but cannot change it.
 BOOL WINAPI SetCurrentDirectoryA(LPCSTR path) {
     if (chdir(UnixPath(path).c_str()) != 0) {
-        SetLastError(ErrorFromErrno());
+        SetLastError(ERROR_PATH_NOT_FOUND);
         return FALSE;
     }
     return TRUE;
 }
 
-HANDLE WINAPI CreateFileMappingA(HANDLE fileHandle, LPSECURITY_ATTRIBUTES, DWORD protection, DWORD, DWORD, LPCSTR) {
+// POSIX: file mapping. The game maps its archives, a few hundred megabytes each, and reads them where they are;
+// SDL could only read them whole into memory. The mapping holds its own descriptor, as it may outlive the file's
+// handle.
+HANDLE WINAPI CreateFileMappingA(HANDLE fileHandle, LPSECURITY_ATTRIBUTES, DWORD, DWORD, DWORD, LPCSTR) {
     FileObject* file = ObjectOf<FileObject>(fileHandle, HANDLE_File);
-    if (file == NULL) {
+    int fd = file != NULL ? dup(DescriptorOf(file)) : -1;
+    if (fd < 0) {
         SetLastError(ERROR_INVALID_HANDLE);
         return NULL;
     }
     MappingObject* mapping = new MappingObject;
-    mapping->fd = dup(file->fd);
-    mapping->writable = (protection & (PAGE_READWRITE | PAGE_WRITECOPY)) != 0;
+    mapping->fd = fd;
     return (HANDLE)mapping;
 }
 
 // The view's length has to be known again at UnmapViewOfFile, which only gets the address.
-static std::mutex s_viewLock;
+static SDL_SpinLock s_viewLock;
 static std::vector<std::pair<void*, size_t>> s_views;
 
 LPVOID WINAPI MapViewOfFile(HANDLE handle, DWORD access, DWORD offsetHigh, DWORD offsetLow, SIZE_T length) {
@@ -650,72 +694,67 @@ LPVOID WINAPI MapViewOfFile(HANDLE handle, DWORD access, DWORD offsetHigh, DWORD
     int flags = (access & FILE_MAP_COPY) != 0 || (access & FILE_MAP_WRITE) == 0 ? MAP_PRIVATE : MAP_SHARED;
     void* view = mmap(NULL, length, protection, flags, mapping->fd, offset);
     if (view == MAP_FAILED) {
-        SetLastError(ErrorFromErrno());
+        SetLastError(ERROR_ACCESS_DENIED);
         return NULL;
     }
-    std::lock_guard<std::mutex> lock(s_viewLock);
+    SDL_LockSpinlock(&s_viewLock);
     s_views.push_back(std::make_pair(view, length));
+    SDL_UnlockSpinlock(&s_viewLock);
     return view;
 }
 
 BOOL WINAPI UnmapViewOfFile(LPCVOID address) {
-    std::lock_guard<std::mutex> lock(s_viewLock);
+    size_t length = 0;
+    SDL_LockSpinlock(&s_viewLock);
     for (size_t i = 0; i < s_views.size(); ++i) {
         if (s_views[i].first == address) {
-            munmap(s_views[i].first, s_views[i].second);
+            length = s_views[i].second;
             s_views.erase(s_views.begin() + (long)i);
-            return TRUE;
+            break;
         }
     }
-    return FALSE;
+    SDL_UnlockSpinlock(&s_viewLock);
+    return length != 0 && munmap((void*)address, length) == 0;
 }
 
 // ---- Time
 
-static struct timespec MonotonicNow() {
-    struct timespec now;
-    clock_gettime(CLOCK_MONOTONIC, &now);
-    return now;
+// Nanoseconds since the first call, which never go back. Not SDL_GetTicksNS: that starts again at SDL_Quit, and
+// the game's global objects are destroyed after it.
+static Uint64 NanosecondsNow() {
+    static const Uint64 s_frequency = SDL_GetPerformanceFrequency();
+    static const Uint64 s_start = SDL_GetPerformanceCounter();
+    Uint64 elapsed = SDL_GetPerformanceCounter() - s_start;
+    return elapsed / s_frequency * SDL_NS_PER_SECOND + elapsed % s_frequency * SDL_NS_PER_SECOND / s_frequency;
 }
 
-static const struct timespec s_startTime = MonotonicNow();
+static const Uint64 s_startTime = NanosecondsNow();
 
-// Milliseconds since the program started, plus a day: GetTickCount is since boot on Windows, and code that
-// subtracts a few seconds from it at startup must not wrap.
-static unsigned long long MillisecondsNow() {
-    struct timespec now = MonotonicNow();
-    long long elapsed = (now.tv_sec - s_startTime.tv_sec) * 1000LL + (now.tv_nsec - s_startTime.tv_nsec) / 1000000;
-    return (unsigned long long)elapsed + 86400000ULL;
-}
+// Since the program started, plus a day: GetTickCount is since boot on Windows, and code that subtracts a few
+// seconds from it at startup must not wrap.
+static const Uint64 ONE_DAY = 86400ULL * SDL_NS_PER_SECOND;
 
 DWORD WINAPI GetTickCount(void) {
-    return (DWORD)MillisecondsNow();
+    return (DWORD)SDL_NS_TO_MS(NanosecondsNow() + ONE_DAY);
 }
 
 extern "C" DWORD WINAPI timeGetTime(void) {
-    return (DWORD)MillisecondsNow();
+    return (DWORD)SDL_NS_TO_MS(NanosecondsNow() + ONE_DAY);
 }
 
 BOOL WINAPI QueryPerformanceFrequency(LARGE_INTEGER* frequency) {
-    frequency->QuadPart = 1000000000LL;
+    frequency->QuadPart = SDL_NS_PER_SECOND;
     return TRUE;
 }
 
 BOOL WINAPI QueryPerformanceCounter(LARGE_INTEGER* counter) {
-    struct timespec now = MonotonicNow();
-    counter->QuadPart = (now.tv_sec - s_startTime.tv_sec) * 1000000000LL + (now.tv_nsec - s_startTime.tv_nsec) +
-                        86400LL * 1000000000LL;
+    counter->QuadPart = (long long)(NanosecondsNow() + ONE_DAY);
     return TRUE;
 }
 
 void WINAPI Sleep(DWORD milliseconds) {
-    if (milliseconds == 0) {
-        sched_yield();
-        return;
-    }
-    struct timespec time = {(time_t)(milliseconds / 1000), (long)(milliseconds % 1000) * 1000000L};
-    while (nanosleep(&time, &time) != 0 && errno == EINTR) {
-    }
+    // Sleep(0) gives the rest of the time slice away; SDL's shortest sleep does as much.
+    SDL_Delay(milliseconds);
 }
 
 DWORD WINAPI SleepEx(DWORD milliseconds, BOOL) {
@@ -725,89 +764,96 @@ DWORD WINAPI SleepEx(DWORD milliseconds, BOOL) {
 
 // ---- Threads
 
-static std::atomic<DWORD> s_nextThreadId(1000);
+// Win32 thread ids are small numbers the game stores in DWORDs; SDL's are the system's 64-bit ones. These are
+// handed out here.
+static SDL_AtomicInt s_nextThreadId = {1000};
 static thread_local DWORD t_threadId;
 static thread_local ThreadObject* t_thread;
-static const int SUSPEND_SIGNAL = SIGUSR1;
 
 DWORD WINAPI GetCurrentThreadId(void) {
     if (t_threadId == 0) {
-        t_threadId = s_nextThreadId++;
+        t_threadId = (DWORD)SDL_AddAtomicInt(&s_nextThreadId, 1);
     }
     return t_threadId;
 }
 
 static void ReleaseThread(ThreadObject* thread) {
-    if (--thread->references == 0) {
+    if (SDL_AddAtomicInt(&thread->references, -1) == 1) {
         delete thread;
     }
 }
 
-// SuspendThread: the thread parks itself in this handler until its suspend count is back to zero.
-static void SuspendHandler(int) {
-    ThreadObject* thread = t_thread;
-    if (thread == NULL) {
-        return;
-    }
-    int saved = errno;
-    while (__atomic_load_n(&thread->suspendCount, __ATOMIC_SEQ_CST) > 0) {
-        struct timespec nap = {0, 1000000};
-        nanosleep(&nap, NULL);
-    }
-    errno = saved;
+// SDL has three steps, and only for the thread that asks.
+static void ApplyPriority(int priority) {
+    SDL_SetCurrentThreadPriority(priority < THREAD_PRIORITY_NORMAL ? SDL_THREAD_PRIORITY_LOW
+                                 : priority > THREAD_PRIORITY_NORMAL ? SDL_THREAD_PRIORITY_HIGH
+                                 : SDL_THREAD_PRIORITY_NORMAL);
 }
 
-static void* ThreadEntry(void* parameter) {
+// SDL has no call that ends a thread from inside its work: ExitThread throws this back to ThreadEntry.
+struct ThreadExit {
+    DWORD code;
+};
+
+static int SDLCALL ThreadEntry(void* parameter) {
     ThreadObject* thread = (ThreadObject*)parameter;
     t_thread = thread;
     t_threadId = thread->id;
-    // Created suspended: wait for the first ResumeThread.
+    int priority;
     {
-        std::unique_lock<std::mutex> lock(s_waitLock);
-        s_waitChanged.wait(lock, [thread] { return thread->suspendCount <= 0; });
+        // Created suspended: wait for the first ResumeThread.
+        WaitLock lock;
+        while (thread->suspendCount > 0) {
+            SDL_WaitCondition(Waiting().changed, Waiting().lock);
+        }
+        priority = thread->priority;
     }
-    DWORD result = thread->start(thread->argument);
+    if (priority != THREAD_PRIORITY_NORMAL) {
+        ApplyPriority(priority);
+    }
+    DWORD result;
+    try {
+        result = thread->start(thread->argument);
+    } catch (const ThreadExit& exit) {
+        result = exit.code;
+    }
     {
-        std::lock_guard<std::mutex> lock(s_waitLock);
+        WaitLock lock;
         thread->exitCode = result;
         thread->finished = true;
     }
-    s_waitChanged.notify_all();
+    WakeWaiters();
     ReleaseThread(thread);
-    return NULL;
+    return 0;
 }
 
 HANDLE WINAPI CreateThread(LPSECURITY_ATTRIBUTES, SIZE_T stackSize, LPTHREAD_START_ROUTINE start, LPVOID argument,
                            DWORD flags, LPDWORD threadId) {
-    static bool s_handlerInstalled;
-    if (!s_handlerInstalled) {
-        struct sigaction action = {};
-        action.sa_handler = SuspendHandler;
-        action.sa_flags = SA_RESTART;
-        sigaction(SUSPEND_SIGNAL, &action, NULL);
-        s_handlerInstalled = true;
-    }
     ThreadObject* thread = new ThreadObject;
     thread->start = start;
     thread->argument = argument;
-    thread->id = s_nextThreadId++;
+    thread->id = (DWORD)SDL_AddAtomicInt(&s_nextThreadId, 1);
     thread->suspendCount = (flags & CREATE_SUSPENDED) != 0 ? 1 : 0;
-    pthread_attr_t attributes;
-    pthread_attr_init(&attributes);
-    pthread_attr_setdetachstate(&attributes, PTHREAD_CREATE_DETACHED);
-    // The game's threads were sized for Windows' 1 MB default; glibc's default (8 MB) is at least that.
+    DWORD id = thread->id;  // the thread may be over, and its object gone, before this returns
+    SDL_PropertiesID properties = SDL_CreateProperties();
+    SDL_SetPointerProperty(properties, SDL_PROP_THREAD_CREATE_ENTRY_FUNCTION_POINTER, (void*)ThreadEntry);
+    SDL_SetStringProperty(properties, SDL_PROP_THREAD_CREATE_NAME_STRING, "pirates64");
+    SDL_SetPointerProperty(properties, SDL_PROP_THREAD_CREATE_USERDATA_POINTER, thread);
+    // The game's threads were sized for Windows' 1 MB default; the system's default here (8 MB) is at least that.
     if (stackSize > 8u * 1024 * 1024) {
-        pthread_attr_setstacksize(&attributes, stackSize);
+        SDL_SetNumberProperty(properties, SDL_PROP_THREAD_CREATE_STACKSIZE_NUMBER, (Sint64)stackSize);
     }
-    int error = pthread_create(&thread->thread, &attributes, ThreadEntry, thread);
-    pthread_attr_destroy(&attributes);
-    if (error != 0) {
+    SDL_Thread* created = SDL_CreateThreadWithProperties(properties);
+    SDL_DestroyProperties(properties);
+    if (created == NULL) {
         delete thread;
         SetLastError(ERROR_NOT_ENOUGH_MEMORY);
         return NULL;
     }
+    // Waiting for a thread is waiting for its ThreadObject; SDL's own handle is not needed again.
+    SDL_DetachThread(created);
     if (threadId != NULL) {
-        *threadId = thread->id;
+        *threadId = id;
     }
     return (HANDLE)thread;
 }
@@ -819,42 +865,41 @@ DWORD WINAPI ResumeThread(HANDLE handle) {
     }
     int previous;
     {
-        std::lock_guard<std::mutex> lock(s_waitLock);
+        WaitLock lock;
         previous = thread->suspendCount;
         if (previous > 0) {
-            __atomic_store_n(&thread->suspendCount, previous - 1, __ATOMIC_SEQ_CST);
+            thread->suspendCount = previous - 1;
         }
     }
-    s_waitChanged.notify_all();
+    WakeWaiters();
     return (DWORD)previous;
 }
 
+// A thread can be held before it starts (CREATE_SUSPENDED) and can stop itself here until another resumes it (the
+// engine's background loader pauses that way). Stopping another thread that is running is something SDL cannot do
+// and nothing in the game asks for (the engine's BackgroundLoadPause has no caller; the Windows crash reporter
+// that suspends the main thread is not built here): only the count moves.
 DWORD WINAPI SuspendThread(HANDLE handle) {
     ThreadObject* thread = ObjectOf<ThreadObject>(handle, HANDLE_Thread);
     if (thread == NULL) {
         return (DWORD)-1;
     }
-    std::lock_guard<std::mutex> lock(s_waitLock);
-    int previous = thread->suspendCount;
-    __atomic_store_n(&thread->suspendCount, previous + 1, __ATOMIC_SEQ_CST);
-    if (previous == 0 && !thread->finished) {
-        pthread_kill(thread->thread, SUSPEND_SIGNAL);
+    WaitLock lock;
+    int previous = thread->suspendCount++;
+    while (thread == t_thread && thread->suspendCount > 0) {
+        SDL_WaitCondition(Waiting().changed, Waiting().lock);
     }
     return (DWORD)previous;
 }
 
 void WINAPI ExitThread(DWORD code) {
-    ThreadObject* thread = t_thread;
-    if (thread != NULL) {
-        {
-            std::lock_guard<std::mutex> lock(s_waitLock);
-            thread->exitCode = code;
-            thread->finished = true;
-        }
-        s_waitChanged.notify_all();
-        ReleaseThread(thread);
+    if (t_thread != NULL) {
+        throw ThreadExit{code};
     }
-    pthread_exit(NULL);
+    // Not a thread made by CreateThread (the main thread): nothing calls this there. It ends, the others go on.
+    for (;;) {
+        SDL_Delay(1000);
+    }
 }
 
 BOOL WINAPI GetExitCodeThread(HANDLE handle, LPDWORD code) {
@@ -862,12 +907,25 @@ BOOL WINAPI GetExitCodeThread(HANDLE handle, LPDWORD code) {
     if (thread == NULL) {
         return FALSE;
     }
-    std::lock_guard<std::mutex> lock(s_waitLock);
+    WaitLock lock;
     *code = thread->finished ? thread->exitCode : STILL_ACTIVE;
     return TRUE;
 }
 
-BOOL WINAPI SetThreadPriority(HANDLE, int) {
+// Takes effect when the thread starts (the game and the engine create their threads suspended, set the priority,
+// then resume) or at once for the calling thread; SDL cannot reach another thread that is already running.
+BOOL WINAPI SetThreadPriority(HANDLE handle, int priority) {
+    ThreadObject* thread = ObjectOf<ThreadObject>(handle, HANDLE_Thread);
+    if (thread == NULL) {
+        return FALSE;
+    }
+    {
+        WaitLock lock;
+        thread->priority = priority;
+    }
+    if (thread == t_thread) {
+        ApplyPriority(priority);
+    }
     return TRUE;
 }
 
@@ -894,10 +952,10 @@ BOOL WINAPI SetEvent(HANDLE handle) {
         return FALSE;
     }
     {
-        std::lock_guard<std::mutex> lock(s_waitLock);
+        WaitLock lock;
         event->signaled = true;
     }
-    s_waitChanged.notify_all();
+    WakeWaiters();
     return TRUE;
 }
 
@@ -906,16 +964,17 @@ BOOL WINAPI ResetEvent(HANDLE handle) {
     if (event == NULL) {
         return FALSE;
     }
-    std::lock_guard<std::mutex> lock(s_waitLock);
+    WaitLock lock;
     event->signaled = false;
     return TRUE;
 }
 
 // A named mutex is how the game sees a second copy of itself (SingleInstance.cpp): the name is a lock file here.
+// POSIX: SDL has no lock between processes.
 HANDLE WINAPI CreateMutexA(LPSECURITY_ATTRIBUTES, BOOL owned, LPCSTR name) {
     MutexObject* mutex = new MutexObject;
     if (owned) {
-        mutex->owner = pthread_self();
+        mutex->owner = SDL_GetCurrentThreadID();
         mutex->count = 1;
     }
     SetLastError(ERROR_SUCCESS);
@@ -947,13 +1006,13 @@ BOOL WINAPI ReleaseMutex(HANDLE handle) {
         return FALSE;
     }
     {
-        std::lock_guard<std::mutex> lock(s_waitLock);
-        if (mutex->count == 0 || !pthread_equal(mutex->owner, pthread_self())) {
+        WaitLock lock;
+        if (mutex->count == 0 || mutex->owner != SDL_GetCurrentThreadID()) {
             return FALSE;
         }
         --mutex->count;
     }
-    s_waitChanged.notify_all();
+    WakeWaiters();
     return TRUE;
 }
 
@@ -970,7 +1029,7 @@ BOOL WINAPI ReleaseSemaphore(HANDLE handle, LONG count, LPLONG previous) {
         return FALSE;
     }
     {
-        std::lock_guard<std::mutex> lock(s_waitLock);
+        WaitLock lock;
         if (semaphore->count + count > semaphore->maximum) {
             return FALSE;
         }
@@ -979,10 +1038,11 @@ BOOL WINAPI ReleaseSemaphore(HANDLE handle, LONG count, LPLONG previous) {
         }
         semaphore->count += count;
     }
-    s_waitChanged.notify_all();
+    WakeWaiters();
     return TRUE;
 }
 
+// The frame limiter's timer (FramePacing.cpp): set to a time from now, then waited for once.
 HANDLE WINAPI CreateWaitableTimerExW(LPSECURITY_ATTRIBUTES, LPCWSTR, DWORD, DWORD) {
     return (HANDLE) new TimerObject;
 }
@@ -993,21 +1053,14 @@ BOOL WINAPI SetWaitableTimer(HANDLE handle, const LARGE_INTEGER* dueTime, LONG, 
     if (timer == NULL || dueTime->QuadPart > 0) {
         return FALSE;
     }
-    long long nanoseconds = -dueTime->QuadPart * 100;
-    struct timespec due = MonotonicNow();
-    due.tv_sec += (time_t)(nanoseconds / 1000000000LL);
-    due.tv_nsec += (long)(nanoseconds % 1000000000LL);
-    if (due.tv_nsec >= 1000000000L) {
-        due.tv_nsec -= 1000000000L;
-        ++due.tv_sec;
-    }
-    std::lock_guard<std::mutex> lock(s_waitLock);
+    Uint64 due = NanosecondsNow() + (Uint64)(-dueTime->QuadPart) * 100;
+    WaitLock lock;
     timer->due = due;
     timer->set = true;
     return TRUE;
 }
 
-// Whether the object lets a waiter through now, taking what it takes (s_waitLock held).
+// Whether the object lets a waiter through now, taking what it takes (the wait lock held).
 static bool TryAcquire(HandleObject* object) {
     switch (object->kind) {
     case HANDLE_Event: {
@@ -1022,10 +1075,11 @@ static bool TryAcquire(HandleObject* object) {
     }
     case HANDLE_Mutex: {
         MutexObject* mutex = (MutexObject*)object;
-        if (mutex->count > 0 && !pthread_equal(mutex->owner, pthread_self())) {
+        SDL_ThreadID self = SDL_GetCurrentThreadID();
+        if (mutex->count > 0 && mutex->owner != self) {
             return false;
         }
-        mutex->owner = pthread_self();
+        mutex->owner = self;
         ++mutex->count;
         return true;
     }
@@ -1049,23 +1103,24 @@ DWORD WINAPI WaitForMultipleObjects(DWORD count, const HANDLE* handles, BOOL wai
     if (count == 1) {
         TimerObject* timer = ObjectOf<TimerObject>(handles[0], HANDLE_Timer);
         if (timer != NULL) {
-            struct timespec due;
+            Uint64 due;
             {
-                std::lock_guard<std::mutex> lock(s_waitLock);
+                WaitLock lock;
                 if (!timer->set) {
                     return WAIT_TIMEOUT;
                 }
                 due = timer->due;
                 timer->set = false;
             }
-            while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &due, NULL) == EINTR) {
+            Uint64 now = NanosecondsNow();
+            if (due > now) {
+                SDL_DelayPrecise(due - now);
             }
             return WAIT_OBJECT_0;
         }
     }
-    std::chrono::steady_clock::time_point deadline =
-        std::chrono::steady_clock::now() + std::chrono::milliseconds(milliseconds == INFINITE ? 0 : milliseconds);
-    std::unique_lock<std::mutex> lock(s_waitLock);
+    Uint64 deadline = NanosecondsNow() + SDL_MS_TO_NS((Uint64)milliseconds);
+    WaitLock lock;
     for (;;) {
         if (!waitAll) {
             for (DWORD i = 0; i < count; ++i) {
@@ -1089,20 +1144,16 @@ DWORD WINAPI WaitForMultipleObjects(DWORD count, const HANDLE* handles, BOOL wai
                 return WAIT_OBJECT_0;
             }
         }
+        // The state is looked at again after every wake, the one at the deadline included.
         if (milliseconds == INFINITE) {
-            s_waitChanged.wait(lock);
-        } else if (milliseconds == 0 || s_waitChanged.wait_until(lock, deadline) == std::cv_status::timeout) {
-            if (milliseconds != 0) {
-                // One last look: the state may have changed with the timeout.
-                for (DWORD i = 0; !waitAll && i < count; ++i) {
-                    HandleObject* object = ObjectOf(handles[i]);
-                    if (object != NULL && TryAcquire(object)) {
-                        return WAIT_OBJECT_0 + i;
-                    }
-                }
-            }
+            SDL_WaitCondition(Waiting().changed, Waiting().lock);
+            continue;
+        }
+        Uint64 now = NanosecondsNow();
+        if (now >= deadline) {
             return WAIT_TIMEOUT;
         }
+        SDL_WaitConditionTimeout(Waiting().changed, Waiting().lock, (Sint32)SDL_NS_TO_MS(deadline - now) + 1);
     }
 }
 
@@ -1118,9 +1169,10 @@ BOOL WINAPI CloseHandle(HANDLE handle) {
     if (object == NULL) {
         return FALSE;
     }
+    BOOL ok = TRUE;
     switch (object->kind) {
     case HANDLE_File:
-        close(((FileObject*)object)->fd);
+        ok = SDL_CloseIO(((FileObject*)object)->stream);
         break;
     case HANDLE_Mapping:
         close(((MappingObject*)object)->fd);
@@ -1128,39 +1180,31 @@ BOOL WINAPI CloseHandle(HANDLE handle) {
     case HANDLE_Thread:
         ReleaseThread((ThreadObject*)object);
         return TRUE;
-    case HANDLE_Find:
-        return FindClose(handle);
     default:
         break;
     }
     delete object;
-    return TRUE;
+    return ok;
 }
 
 // ---- Critical sections, SRW locks, thread-local storage
-// A CRITICAL_SECTION holds a pointer to a recursive pthread mutex in its first field.
+// A CRITICAL_SECTION holds a pointer to an SDL mutex (which one thread can lock again and again, as it must) in its
+// first field.
 
-static pthread_mutex_t* MutexOf(LPCRITICAL_SECTION section) {
-    return *(pthread_mutex_t**)section;
+static SDL_Mutex* MutexOf(LPCRITICAL_SECTION section) {
+    return *(SDL_Mutex**)section;
 }
 
 void WINAPI InitializeCriticalSection(LPCRITICAL_SECTION section) {
-    pthread_mutex_t* mutex = new pthread_mutex_t;
-    pthread_mutexattr_t attributes;
-    pthread_mutexattr_init(&attributes);
-    pthread_mutexattr_settype(&attributes, PTHREAD_MUTEX_RECURSIVE);
-    pthread_mutex_init(mutex, &attributes);
-    pthread_mutexattr_destroy(&attributes);
     memset(section, 0, sizeof(*section));
-    *(pthread_mutex_t**)section = mutex;
+    *(SDL_Mutex**)section = SDL_CreateMutex();
 }
 
 void WINAPI DeleteCriticalSection(LPCRITICAL_SECTION section) {
-    pthread_mutex_t* mutex = MutexOf(section);
+    SDL_Mutex* mutex = MutexOf(section);
     if (mutex != NULL) {
-        pthread_mutex_destroy(mutex);
-        delete mutex;
-        *(pthread_mutex_t**)section = NULL;
+        SDL_DestroyMutex(mutex);
+        *(SDL_Mutex**)section = NULL;
     }
 }
 
@@ -1169,50 +1213,55 @@ void WINAPI EnterCriticalSection(LPCRITICAL_SECTION section) {
     if (MutexOf(section) == NULL) {
         InitializeCriticalSection(section);
     }
-    pthread_mutex_lock(MutexOf(section));
+    SDL_LockMutex(MutexOf(section));
 }
 
 void WINAPI LeaveCriticalSection(LPCRITICAL_SECTION section) {
     if (MutexOf(section) != NULL) {
-        pthread_mutex_unlock(MutexOf(section));
+        SDL_UnlockMutex(MutexOf(section));
     }
 }
 
+// An SRWLOCK is a pointer-sized word that is zero when free: SDL's spin lock is an int with the same rule.
 void WINAPI AcquireSRWLockExclusive(PSRWLOCK lock) {
-    std::atomic<void*>* word = (std::atomic<void*>*)&lock->Ptr;
-    void* expected = NULL;
-    int spins = 0;
-    while (!word->compare_exchange_weak(expected, (void*)1)) {
-        expected = NULL;
-        if (++spins > 64) {
-            sched_yield();
-        }
-    }
+    SDL_LockSpinlock((SDL_SpinLock*)&lock->Ptr);
 }
 
 void WINAPI ReleaseSRWLockExclusive(PSRWLOCK lock) {
-    ((std::atomic<void*>*)&lock->Ptr)->store(NULL);
+    SDL_UnlockSpinlock((SDL_SpinLock*)&lock->Ptr);
 }
 
+// A TLS index is a place in this table of SDL's ids. An index that was freed is not given out again: SDL cannot
+// clear the values the other threads left in it, and the game frees its few only as it ends.
+static SDL_TLSID s_tlsSlots[256];
+static SDL_AtomicInt s_tlsCount;
+
 DWORD WINAPI TlsAlloc(void) {
-    pthread_key_t key;
-    if (pthread_key_create(&key, NULL) != 0) {
+    int index = SDL_AddAtomicInt(&s_tlsCount, 1);
+    if (index >= (int)SDL_arraysize(s_tlsSlots)) {
+        SDL_AddAtomicInt(&s_tlsCount, -1);
         return TLS_OUT_OF_INDEXES;
     }
-    return (DWORD)key;
+    return (DWORD)index;
+}
+
+static SDL_TLSID* TlsSlotOf(DWORD index) {
+    return index < (DWORD)SDL_GetAtomicInt(&s_tlsCount) ? &s_tlsSlots[index] : NULL;
 }
 
 BOOL WINAPI TlsFree(DWORD index) {
-    return pthread_key_delete((pthread_key_t)index) == 0;
+    return TlsSlotOf(index) != NULL;
 }
 
 LPVOID WINAPI TlsGetValue(DWORD index) {
-    SetLastError(ERROR_SUCCESS);
-    return pthread_getspecific((pthread_key_t)index);
+    SDL_TLSID* slot = TlsSlotOf(index);
+    SetLastError(slot != NULL ? ERROR_SUCCESS : ERROR_INVALID_PARAMETER);
+    return slot != NULL ? SDL_GetTLS(slot) : NULL;
 }
 
 BOOL WINAPI TlsSetValue(DWORD index, LPVOID value) {
-    return pthread_setspecific((pthread_key_t)index, value) == 0;
+    SDL_TLSID* slot = TlsSlotOf(index);
+    return slot != NULL && SDL_SetTLS(slot, value, NULL);
 }
 
 // ---- Modules
@@ -1220,16 +1269,16 @@ BOOL WINAPI TlsSetValue(DWORD index, LPVOID value) {
 // the session notifications) are not there: the game carries on without each.
 
 struct ModuleObject {
-    void* library;
+    SDL_SharedObject* library;
 };
 
 static ModuleObject s_mainModule;
 
 HMODULE WINAPI LoadLibraryA(LPCSTR name) {
-    if (strcasecmp(name, "d3d9.dll") == 0) {
-        void* library = dlopen("libdxvk_d3d9.so.0", RTLD_NOW | RTLD_GLOBAL);
+    if (SDL_strcasecmp(name, "d3d9.dll") == 0) {
+        SDL_SharedObject* library = SDL_LoadObject("libdxvk_d3d9.so.0");
         if (library == NULL) {
-            fprintf(stderr, "pirates64: %s\n", dlerror());
+            fprintf(stderr, "pirates64: %s\n", SDL_GetError());
             SetLastError(ERROR_MOD_NOT_FOUND);
             return NULL;
         }
@@ -1246,13 +1295,14 @@ FARPROC WINAPI GetProcAddress(HMODULE handle, LPCSTR name) {
     if (module == NULL || module->library == NULL) {
         return NULL;
     }
-    return (FARPROC)dlsym(module->library, name);
+    return (FARPROC)SDL_LoadFunction(module->library, name);
 }
 
 BOOL WINAPI FreeLibrary(HMODULE handle) {
     ModuleObject* module = (ModuleObject*)handle;
     if (module != NULL && module != &s_mainModule) {
-        // DXVK stays loaded: its threads and Vulkan objects outlive the game's last use of the handle.
+        // No SDL_UnloadObject: DXVK stays loaded, its threads and Vulkan objects outlive the game's last use of
+        // the handle.
         delete module;
     }
     return TRUE;

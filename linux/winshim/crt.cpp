@@ -1,13 +1,12 @@
 // The Microsoft C runtime's own functions (linux/compat/pirates_crt.h, io.h, process.h, direct.h), and the
 // translation of the game's Windows paths to the files on disk.
-#include <dirent.h>
-#include <fnmatch.h>
+#include <SDL3/SDL.h>
+
+#include <fcntl.h>
 #include <io.h>
 #include <limits.h>
 #include <malloc.h>
-#include <pthread.h>
 #include <string>
-#include <sys/stat.h>
 #include <unistd.h>
 
 #include "winshim.h"
@@ -28,21 +27,28 @@ int __argc;
 // and friends give ("Z:", as Wine names the Unix root). On disk the names have one spelling: each component that does
 // not exist as written is looked up without regard to case in its directory.
 
+static bool PathExists(const std::string& path) {
+    return SDL_GetPathInfo(path.c_str(), NULL);
+}
+
+struct NameSearch {
+    const char* name;
+    std::string* found;
+};
+
+static SDL_EnumerationResult SDLCALL MatchName(void* userdata, const char*, const char* name) {
+    NameSearch* search = (NameSearch*)userdata;
+    if (SDL_strcasecmp(name, search->name) != 0) {
+        return SDL_ENUM_CONTINUE;
+    }
+    *search->found = name;
+    return SDL_ENUM_SUCCESS;
+}
+
 static bool FindNameInDirectory(const std::string& directory, const char* name, std::string* found) {
-    DIR* dir = opendir(directory.empty() ? "." : directory.c_str());
-    if (dir == NULL) {
-        return false;
-    }
-    bool matched = false;
-    while (struct dirent* entry = readdir(dir)) {
-        if (strcasecmp(entry->d_name, name) == 0) {
-            *found = entry->d_name;
-            matched = true;
-            break;
-        }
-    }
-    closedir(dir);
-    return matched;
+    found->clear();
+    NameSearch search = {name, found};
+    return SDL_EnumerateDirectory(directory.empty() ? "." : directory.c_str(), MatchName, &search) && !found->empty();
 }
 
 std::string UnixPath(const char* windowsPath) {
@@ -55,11 +61,11 @@ std::string UnixPath(const char* windowsPath) {
     if (path.size() >= 2 && path[1] == ':') {
         path.erase(0, 2);
     }
-    struct stat info;
-    if (path.empty() || stat(path.c_str(), &info) == 0) {
+    if (path.empty() || PathExists(path)) {
         return path;
     }
-    // The program itself, as GetModuleFileName names it (kernel.cpp): the game opens it for its build time.
+    // The program itself, as GetModuleFileName names it (kernel.cpp): the game opens it for its build time. SDL
+    // knows the program's folder (SDL_GetBasePath) but not its name; the system's link to it has both.
     if (path == g_gameFolder + "/pirates64.exe") {
         return "/proc/self/exe";
     }
@@ -75,7 +81,7 @@ std::string UnixPath(const char* windowsPath) {
         if (!name.empty()) {
             std::string candidate = result + name;
             std::string actual;
-            if (!lost && stat(candidate.c_str(), &info) != 0 && name != "." && name != "..") {
+            if (!lost && !PathExists(candidate) && name != "." && name != "..") {
                 std::string directory = result.empty() ? "." : result;
                 if (FindNameInDirectory(directory, name.c_str(), &actual)) {
                     candidate = result + actual;
@@ -128,6 +134,8 @@ extern "C" FILE* PiratesFopen(const char* path, const char* mode) {
     return fopen(UnixPath(path).c_str(), unixMode);
 }
 
+// _open gives the C library's descriptor, which the caller reads and writes with the C library (the map editor's
+// data files); like fopen above it is not SDL's to do.
 extern "C" int PiratesOpen(const char* path, int flags, ...) {
     va_list args;
     va_start(args, flags);
@@ -136,80 +144,110 @@ extern "C" int PiratesOpen(const char* path, int flags, ...) {
     return open(UnixPath(path).c_str(), flags, mode != 0 ? mode | 0644 : 0644);
 }
 
-extern "C" int _access(const char* path, int mode) {
-    return access(UnixPath(path).c_str(), mode);
+// Whether the path is there: SDL does not tell what the user may do with it, and nothing asks.
+extern "C" int _access(const char* path, int) {
+    return PathExists(UnixPath(path)) ? 0 : -1;
 }
 
 extern "C" int _mkdir(const char* path) {
-    return mkdir(UnixPath(path).c_str(), 0755);
+    return CreateDirectoryA(path, NULL) ? 0 : -1;
 }
 
+// POSIX: SDL reads the current directory but cannot change it.
 extern "C" int _chdir(const char* path) {
     return chdir(UnixPath(path).c_str());
 }
 
 extern "C" char* _getcwd(char* buffer, int size) {
-    char unixPath[4096];
-    if (getcwd(unixPath, sizeof(unixPath)) == NULL) {
-        return NULL;
-    }
-    std::string path = WindowsPath(unixPath);
-    if ((int)path.size() >= size) {
-        return NULL;
-    }
-    strcpy(buffer, path.c_str());
-    return buffer;
+    DWORD length = size > 0 ? GetCurrentDirectoryA((DWORD)size, buffer) : 0;
+    return length != 0 && length < (DWORD)size ? buffer : NULL;
 }
 
-// ---- _findfirst
+// ---- Finding files
 
-struct FindState {
-    DIR* dir;
-    std::string directory;
-    std::string pattern;
+// '*' is any run of characters and '?' any one, without regard to letter case.
+static bool MatchesPattern(const char* pattern, const char* name) {
+    for (; *pattern != '\0'; ++pattern, ++name) {
+        if (*pattern == '*') {
+            for (;; ++name) {
+                if (MatchesPattern(pattern + 1, name)) {
+                    return true;
+                }
+                if (*name == '\0') {
+                    return false;
+                }
+            }
+        }
+        if (*name == '\0' || (*pattern != '?' && SDL_tolower((unsigned char)*pattern) != SDL_tolower((unsigned char)*name))) {
+            return false;
+        }
+    }
+    return *name == '\0';
+}
+
+struct PatternSearch {
+    const char* pattern;
+    std::vector<std::string>* names;
 };
 
-static bool NextFindEntry(FindState* state, struct _finddata_t* data) {
-    while (struct dirent* entry = readdir(state->dir)) {
-        if (fnmatch(state->pattern.c_str(), entry->d_name, FNM_CASEFOLD) != 0) {
-            continue;
-        }
-        struct stat info;
-        std::string path = state->directory + "/" + entry->d_name;
-        if (stat(path.c_str(), &info) != 0) {
-            continue;
-        }
-        data->attrib = S_ISDIR(info.st_mode) ? _A_SUBDIR : 0;
-        data->time_create = info.st_ctime;
-        data->time_access = info.st_atime;
-        data->time_write = info.st_mtime;
-        data->size = (unsigned)info.st_size;
-        strncpy(data->name, entry->d_name, sizeof(data->name) - 1);
-        data->name[sizeof(data->name) - 1] = '\0';
-        return true;
+static SDL_EnumerationResult SDLCALL CollectMatch(void* userdata, const char*, const char* name) {
+    PatternSearch* search = (PatternSearch*)userdata;
+    if (MatchesPattern(search->pattern, name)) {
+        search->names->push_back(name);
     }
-    return false;
+    return SDL_ENUM_CONTINUE;
 }
 
-extern "C" intptr_t _findfirst(const char* pattern, struct _finddata_t* data) {
-    std::string path = pattern;
+// SDL lists what is in the directory; "." and "..", which Windows lists and every caller skips, are not in it.
+bool FindFiles(const char* windowsPattern, std::string* directory, std::vector<std::string>* names) {
+    std::string path = windowsPattern;
     for (char& c : path) {
         if (c == '\\') {
             c = '/';
         }
     }
     size_t slash = path.rfind('/');
-    FindState* state = new FindState;
-    state->directory = slash == std::string::npos ? "." : UnixPath(path.substr(0, slash).c_str());
-    state->pattern = slash == std::string::npos ? path : path.substr(slash + 1);
-    if (state->pattern == "*.*") {
-        state->pattern = "*";
+    *directory = slash == std::string::npos ? "." : UnixPath(path.substr(0, slash + 1).c_str());
+    std::string pattern = slash == std::string::npos ? path : path.substr(slash + 1);
+    // "*.*" is every name on Windows, with a dot or without.
+    if (pattern == "*.*") {
+        pattern = "*";
     }
-    state->dir = opendir(state->directory.c_str());
-    if (state->dir == NULL || !NextFindEntry(state, data)) {
-        if (state->dir != NULL) {
-            closedir(state->dir);
+    names->clear();
+    PatternSearch search = {pattern.c_str(), names};
+    return SDL_EnumerateDirectory(directory->c_str(), CollectMatch, &search);
+}
+
+// ---- _findfirst
+
+struct FindState {
+    std::string directory;
+    std::vector<std::string> names;
+    size_t next;
+};
+
+static bool NextFindEntry(FindState* state, struct _finddata_t* data) {
+    while (state->next < state->names.size()) {
+        const std::string& name = state->names[state->next++];
+        SDL_PathInfo info;
+        if (!SDL_GetPathInfo((state->directory + "/" + name).c_str(), &info)) {
+            continue;
         }
+        data->attrib = info.type == SDL_PATHTYPE_DIRECTORY ? _A_SUBDIR : 0;
+        data->time_create = SDL_NS_TO_SECONDS(info.create_time);
+        data->time_access = SDL_NS_TO_SECONDS(info.access_time);
+        data->time_write = SDL_NS_TO_SECONDS(info.modify_time);
+        data->size = (unsigned)info.size;
+        snprintf(data->name, sizeof(data->name), "%s", name.c_str());
+        return true;
+    }
+    return false;
+}
+
+extern "C" intptr_t _findfirst(const char* pattern, struct _finddata_t* data) {
+    FindState* state = new FindState;
+    state->next = 0;
+    if (!FindFiles(pattern, &state->directory, &state->names) || !NextFindEntry(state, data)) {
         delete state;
         return -1;
     }
@@ -221,9 +259,7 @@ extern "C" int _findnext(intptr_t handle, struct _finddata_t* data) {
 }
 
 extern "C" int _findclose(intptr_t handle) {
-    FindState* state = (FindState*)handle;
-    closedir(state->dir);
-    delete state;
+    delete (FindState*)handle;
     return 0;
 }
 

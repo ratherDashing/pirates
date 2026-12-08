@@ -1,12 +1,12 @@
 // The small remainder: the registry, the shell, COM, the version resource and the RIFF reader of winmm.
+#include <SDL3/SDL.h>
+
 #include <windows.h>
 
 #include <dxdiag.h>
 #include <mmsystem.h>
 #include <shellapi.h>
 #include <shlobj.h>
-#include <sys/stat.h>
-#include <sys/wait.h>
 #include <unistd.h>
 
 #include <string>
@@ -44,14 +44,6 @@ LSTATUS WINAPI RegCloseKey(HKEY) {
 
 // ---- The shell
 
-static void MakeDirectories(const std::string& path) {
-    for (size_t at = 1; at <= path.size(); ++at) {
-        if (at == path.size() || path[at] == '/') {
-            mkdir(path.substr(0, at).c_str(), 0755);
-        }
-    }
-}
-
 // "My Documents" holds the saved games (My Games\<the game folder's name>\). PIRATES64_DOCUMENTS names it;
 // otherwise it is $XDG_DATA_HOME/pirates64/Documents.
 BOOL WINAPI SHGetSpecialFolderPathA(HWND, LPSTR out, INT, BOOL) {
@@ -65,7 +57,7 @@ BOOL WINAPI SHGetSpecialFolderPathA(HWND, LPSTR out, INT, BOOL) {
         path = data != NULL && data[0] != '\0' ? std::string(data) : std::string(home != NULL ? home : ".") + "/.local/share";
         path += "/pirates64/Documents";
     }
-    MakeDirectories(path);
+    SDL_CreateDirectory(path.c_str());  // with its parents
     snprintf(out, MAX_PATH, "%s", WindowsPath(path).c_str());
     return TRUE;
 }
@@ -79,15 +71,8 @@ HINSTANCE WINAPI ShellExecuteA(HWND, LPCSTR, LPCSTR file, LPCSTR parameters, LPC
     if (target == NULL || strncmp(target, "http", 4) != 0) {
         return (HINSTANCE)(INT_PTR)ERROR_FILE_NOT_FOUND;
     }
-    pid_t child = fork();
-    if (child == 0) {
-        if (fork() == 0) {
-            execlp("xdg-open", "xdg-open", target, (char*)NULL);
-        }
-        _exit(0);
-    }
-    if (child > 0) {
-        waitpid(child, NULL, 0);
+    if (!SDL_OpenURL(target)) {
+        return (HINSTANCE)(INT_PTR)ERROR_FILE_NOT_FOUND;
     }
     return (HINSTANCE)(INT_PTR)33;
 }
@@ -190,37 +175,24 @@ BOOL WINAPI VerQueryValueA(LPCVOID data, LPCSTR query, LPVOID* value, PUINT leng
 
 // ---- mmio: RIFF files, read only (the cue points of the dance music).
 
-struct MmioFile {
-    FILE* file;
-};
+// An HMMIO is an SDL_IOStream.
 
 HMMIO WINAPI mmioOpenA(LPSTR name, MMIOINFO*, DWORD) {
-    FILE* file = PiratesFopen(name, "rb");
-    if (file == NULL) {
-        return NULL;
-    }
-    MmioFile* mmio = new MmioFile;
-    mmio->file = file;
-    return (HMMIO)mmio;
+    return (HMMIO)SDL_IOFromFile(UnixPath(name).c_str(), "rb");
 }
 
 MMRESULT WINAPI mmioClose(HMMIO handle, UINT) {
-    MmioFile* mmio = (MmioFile*)handle;
-    fclose(mmio->file);
-    delete mmio;
+    SDL_CloseIO((SDL_IOStream*)handle);
     return 0;
 }
 
 LONG WINAPI mmioRead(HMMIO handle, HPSTR buffer, LONG count) {
-    return (LONG)fread(buffer, 1, (size_t)count, ((MmioFile*)handle)->file);
+    return (LONG)SDL_ReadIO((SDL_IOStream*)handle, buffer, (size_t)count);
 }
 
 LONG WINAPI mmioSeek(HMMIO handle, LONG offset, INT origin) {
-    FILE* file = ((MmioFile*)handle)->file;
-    if (fseek(file, offset, origin) != 0) {
-        return -1;
-    }
-    return (LONG)ftell(file);
+    return (LONG)SDL_SeekIO((SDL_IOStream*)handle, offset,
+                            origin == SEEK_SET ? SDL_IO_SEEK_SET : origin == SEEK_CUR ? SDL_IO_SEEK_CUR : SDL_IO_SEEK_END);
 }
 
 FOURCC WINAPI mmioStringToFOURCCA(LPCSTR text, UINT flags) {
@@ -234,7 +206,7 @@ FOURCC WINAPI mmioStringToFOURCCA(LPCSTR text, UINT flags) {
 // Moves to the data of the next chunk (of the wanted id or form type when one is asked for), within the parent
 // when there is one.
 MMRESULT WINAPI mmioDescend(HMMIO handle, LPMMCKINFO chunk, const MMCKINFO* parent, UINT flags) {
-    FILE* file = ((MmioFile*)handle)->file;
+    SDL_IOStream* file = (SDL_IOStream*)handle;
     FOURCC wantedId = 0;
     FOURCC wantedType = 0;
     if ((flags & MMIO_FINDCHUNK) != 0) {
@@ -251,18 +223,18 @@ MMRESULT WINAPI mmioDescend(HMMIO handle, LPMMCKINFO chunk, const MMCKINFO* pare
         end = (long)parent->dwDataOffset + (long)parent->cksize;
     }
     for (;;) {
-        long position = ftell(file);
+        long position = (long)SDL_TellIO(file);
         if (end >= 0 && position + 8 > end) {
             return MMIOERR_CHUNKNOTFOUND;
         }
         DWORD header[2];
-        if (fread(header, 1, sizeof(header), file) != sizeof(header)) {
+        if (SDL_ReadIO(file, header, sizeof(header)) != sizeof(header)) {
             return MMIOERR_CHUNKNOTFOUND;
         }
         FOURCC type = 0;
         long dataOffset = position + 8;
         if (header[0] == FOURCC_RIFF || header[0] == FOURCC_LIST) {
-            if (fread(&type, 1, sizeof(type), file) != sizeof(type)) {
+            if (SDL_ReadIO(file, &type, sizeof(type)) != sizeof(type)) {
                 return MMIOERR_CHUNKNOTFOUND;
             }
         }
@@ -275,7 +247,7 @@ MMRESULT WINAPI mmioDescend(HMMIO handle, LPMMCKINFO chunk, const MMCKINFO* pare
             // The position is left after the form type of a RIFF or LIST chunk, at the data of any other.
             return 0;
         }
-        if (fseek(file, dataOffset + (long)((header[1] + 1) & ~1u), SEEK_SET) != 0) {
+        if (SDL_SeekIO(file, dataOffset + (long)((header[1] + 1) & ~1u), SDL_IO_SEEK_SET) < 0) {
             return MMIOERR_CHUNKNOTFOUND;
         }
     }

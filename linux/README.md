@@ -45,6 +45,8 @@ Saves are in `$PIRATES64_DOCUMENTS/My Games/<folder name>/` (default `~/.local/s
   `KeyMap.ini` is written in them); SdlHost turns SDL's events into it. The rest are a handful: records through
   `...` in the text formatter, the image bounds in `IsStaticSceneModel`, SDL's shutdown in `Gamepad.cpp` or are plain portability fixes that compile the same on Windows (`va_copy`, `LONG` for an
   interlocked counter, two missing includes, an `i64` suffix).
+- A few things SDL has no call for stay on POSIX inside `winshim/`, each marked there: truncating a file, creating one
+  exclusively, mapping the archives (`mmap`), the single-instance lock file, `chdir`, and `/proc/self/exe`.
 - `cpu_gate.cpp` and `CrashHandler.cpp` are not built: a crash prints a stack to stderr, there is no hang watchdog
   and no minidump.
 - No Steam presence, no file type registration, no shortcuts (the Windows shell's).
