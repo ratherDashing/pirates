@@ -1,11 +1,15 @@
-// The Bink calls the game makes (include/bink.h), on FFmpeg's demuxer and decoders and an SDL3 audio stream.
+// The Bink calls the game makes (include/bink.h), on FFmpeg's demuxer and decoders. The sound goes to the game's
+// mixer (linux/miles) as the Windows game's does: there is no audio device of Bink's own.
 //
 // The game polls: every 20 ms it asks BinkWait whether the current frame is due, and if so decompresses, copies and
 // presents it and moves on. So the video follows a monotonic clock started with the first frame, and the sound is
-// decoded about a second ahead of that clock into an SDL stream which plays it on its own.
+// decoded on the game's thread about a second ahead of that clock into a voice of the mixer (miles_pcm.h), which
+// plays it on its own.
 //
-// Compiled without the Windows compatibility headers: only FFmpeg, SDL and the C++ library are used here.
+// Compiled without the Windows compatibility headers: only FFmpeg, SDL's clock, the mixer's plain C interface and
+// the C++ library are used here.
 #include "bink_internal.h"
+#include "miles_pcm.h"
 
 #include <SDL3/SDL.h>
 #include <cstdarg>
@@ -28,10 +32,14 @@ namespace {
 
 // How far ahead of the picture the sound is decoded: more than any hitch the game has between two polls.
 const double kSoundLeadSeconds = 1.0;
+// How much more than the lead the mixer may have waiting. It has more only when it plays behind the clock (a
+// device that started late or runs slow); the mixer then drops the oldest, so the sound is never later than this.
+const double kSoundLateSeconds = 0.25;
 const S32 kNormalVolume = 32768;
 
 char s_error[256] = "";
-bool s_soundWanted = false;
+// The Miles digital driver given to BinkSetSoundSystem; null (no call, or no driver) for silent movies.
+void* s_milesDriver = nullptr;
 
 void SetError(const char* format, ...) {
     va_list args;
@@ -63,9 +71,10 @@ struct Movie {
     AVCodecContext* sound = nullptr;
     AVFrame* soundFrame = nullptr;
     SwrContext* resampler = nullptr;
-    SDL_AudioStream* output = nullptr;
+    MilesPcmVoice* voice = nullptr;
+    int soundRate = 0;  // the mixer's, which the sound is resampled to
     std::vector<float> samples;
-    uint64_t soundFrames = 0;  // sample frames decoded: the sound's position in the movie
+    uint64_t soundFrames = 0;  // stereo frames at soundRate decoded: the sound's position in the movie
     float soundPeak = 0.0f;
 
     bool started = false;
@@ -96,64 +105,63 @@ AVCodecContext* OpenDecoder(AVStream* stream) {
     return context;
 }
 
-// Sound is optional: without a device (or a track) the movie plays silent.
+// Sound is optional: without a mixer to play it (or a track) the movie plays silent.
 void OpenSound(Movie* movie) {
     movie->soundStream = av_find_best_stream(movie->file, AVMEDIA_TYPE_AUDIO, -1, -1, nullptr, 0);
     if (movie->soundStream < 0) {
         return;
     }
-    movie->sound = OpenDecoder(movie->file->streams[movie->soundStream]);
-    if (movie->sound == nullptr) {
-        movie->soundStream = -1;
+    movie->voice = MilesPcmOpen(s_milesDriver, &movie->soundRate);
+    if (movie->voice != nullptr) {
+        movie->sound = OpenDecoder(movie->file->streams[movie->soundStream]);
+    }
+    // To what the mixer's voice takes: interleaved stereo floats at the mixer's rate.
+    const AVChannelLayout stereo = AV_CHANNEL_LAYOUT_STEREO;
+    if (movie->sound != nullptr
+        && swr_alloc_set_opts2(&movie->resampler, &stereo, AV_SAMPLE_FMT_FLT, movie->soundRate,
+                               &movie->sound->ch_layout, movie->sound->sample_fmt, movie->sound->sample_rate, 0,
+                               nullptr) >= 0
+        && swr_init(movie->resampler) >= 0) {
+        movie->soundFrame = av_frame_alloc();
         return;
     }
-    AVCodecContext* sound = movie->sound;
-    // The decoder's own layout and rate, as interleaved floats: SDL converts to what the device wants.
-    if (swr_alloc_set_opts2(&movie->resampler, &sound->ch_layout, AV_SAMPLE_FMT_FLT, sound->sample_rate,
-                            &sound->ch_layout, sound->sample_fmt, sound->sample_rate, 0, nullptr) >= 0
-        && swr_init(movie->resampler) >= 0 && SDL_InitSubSystem(SDL_INIT_AUDIO)) {
-        SDL_AudioSpec spec = {SDL_AUDIO_F32, sound->ch_layout.nb_channels, sound->sample_rate};
-        // Opened paused; the first frame starts it.
-        movie->output = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, nullptr, nullptr);
-        if (movie->output == nullptr) {
-            SDL_QuitSubSystem(SDL_INIT_AUDIO);
-        }
-    }
-    if (movie->output == nullptr) {
-        swr_free(&movie->resampler);
-        avcodec_free_context(&movie->sound);
-        movie->soundStream = -1;
-    } else {
-        movie->soundFrame = av_frame_alloc();
-    }
+    swr_free(&movie->resampler);
+    avcodec_free_context(&movie->sound);
+    MilesPcmClose(movie->voice);
+    movie->voice = nullptr;
+    movie->soundStream = -1;
 }
 
 void DecodeSound(Movie* movie, AVPacket* packet) {
     if (avcodec_send_packet(movie->sound, packet) < 0) {
         return;
     }
-    const int channels = movie->sound->ch_layout.nb_channels;
-    const int rate = movie->sound->sample_rate;
+    const int rate = movie->soundRate;
+    const int queueLimit = (int)((kSoundLeadSeconds + kSoundLateSeconds) * rate);
     while (avcodec_receive_frame(movie->sound, movie->soundFrame) >= 0) {
-        int count = movie->soundFrame->nb_samples;
-        movie->samples.resize((size_t)count * channels);
+        int room = swr_get_out_samples(movie->resampler, movie->soundFrame->nb_samples);
+        if (room <= 0) {
+            continue;
+        }
+        movie->samples.resize((size_t)room * 2);
         uint8_t* out = reinterpret_cast<uint8_t*>(movie->samples.data());
-        count = swr_convert(movie->resampler, &out, count, const_cast<const uint8_t**>(movie->soundFrame->extended_data),
-                            count);
+        int count = swr_convert(movie->resampler, &out, room,
+                                const_cast<const uint8_t**>(movie->soundFrame->extended_data),
+                                movie->soundFrame->nb_samples);
         if (count <= 0) {
             continue;
         }
-        for (int i = 0; i < count * channels; i++) {
+        for (int i = 0; i < count * 2; i++) {
             float level = SDL_fabsf(movie->samples[i]);
             if (level > movie->soundPeak) {
                 movie->soundPeak = level;
             }
         }
         movie->soundFrames += count;
-        // After a stall longer than the lead (the stream ran dry and the clock went on), sound whose time has
+        // After a stall longer than the lead (the voice ran dry and the clock went on), sound whose time has
         // passed is dropped rather than played late, which brings the sound back to the picture.
         if ((double)movie->soundFrames / rate >= SecondsPlayed(movie)) {
-            SDL_PutAudioStreamData(movie->output, movie->samples.data(), count * channels * (int)sizeof(float));
+            MilesPcmWrite(movie->voice, movie->samples.data(), count, queueLimit);
         }
     }
 }
@@ -181,7 +189,7 @@ void KeepSoundAhead(Movie* movie) {
         return;
     }
     const double wanted = SecondsPlayed(movie) + kSoundLeadSeconds;
-    while ((double)movie->soundFrames / movie->sound->sample_rate < wanted && ReadPacket(movie)) {
+    while ((double)movie->soundFrames / movie->soundRate < wanted && ReadPacket(movie)) {
     }
 }
 
@@ -227,10 +235,7 @@ bool ConvertPicture(Movie* movie, AVPixelFormat format) {
 }
 
 void FreeMovie(Movie* movie) {
-    if (movie->output != nullptr) {
-        SDL_DestroyAudioStream(movie->output);  // closes the device opened with it
-        SDL_QuitSubSystem(SDL_INIT_AUDIO);
-    }
+    MilesPcmClose(movie->voice);  // what it still had queued is not played
     for (AVPacket* packet : movie->videoPackets) {
         av_packet_free(&packet);
     }
@@ -285,7 +290,7 @@ HBINK BinkOpen(const char* name, U32 flags) {
     for (unsigned int i = 0; i < movie->file->nb_streams; i++) {
         api.NumTracks += movie->file->streams[i]->codecpar->codec_type == AVMEDIA_TYPE_AUDIO;
     }
-    if (s_soundWanted) {
+    if (s_milesDriver != nullptr) {
         OpenSound(movie);
     }
     return &movie->api;
@@ -318,14 +323,12 @@ S32 BinkDoFrame(HBINK bnk) {
     }
     BINK& api = movie->api;
     if (!movie->started) {
-        // Sound for the first second is in the stream before it and the clock start together.
+        // Sound for the first second is in the voice before it and the clock start together.
         KeepSoundAhead(movie);
         movie->started = true;
         // As if the earlier frames had been shown on time, should the first frame decoded not be frame 1.
         movie->startNs = SDL_GetTicksNS() - (uint64_t)((api.FrameNum - 1) * FrameSeconds(movie) * 1e9);
-        if (movie->output != nullptr) {
-            SDL_ResumeAudioStreamDevice(movie->output);
-        }
+        MilesPcmStart(movie->voice);
     }
     while (api.LastFrameNum < api.FrameNum) {
         if (!DecodeNextPicture(movie)) {
@@ -385,7 +388,7 @@ void BinkNextFrame(HBINK bnk) {
 
 void BinkSetVolume(HBINK bnk, U32 trackid, S32 volume) {
     Movie* movie = FromHandle(bnk);
-    if (movie == nullptr || movie->output == nullptr || trackid != 0) {
+    if (movie == nullptr || movie->voice == nullptr || trackid != 0) {
         return;
     }
     if (volume < 0) {
@@ -393,13 +396,12 @@ void BinkSetVolume(HBINK bnk, U32 trackid, S32 volume) {
     } else if (volume > 2 * kNormalVolume) {
         volume = 2 * kNormalVolume;
     }
-    SDL_SetAudioStreamGain(movie->output, (float)volume / kNormalVolume);
+    MilesPcmSetGain(movie->voice, (float)volume / kNormalVolume);
 }
 
+// Only Miles plays here; with anything else, or no driver, the movies opened from now on are silent.
 S32 BinkSetSoundSystem(BINKSNDSYSOPEN open, uintptr_t param) {
-    (void)open;
-    (void)param;
-    s_soundWanted = true;
+    s_milesDriver = open == BinkOpenMiles ? reinterpret_cast<void*>(param) : nullptr;
     return 1;
 }
 
@@ -417,5 +419,17 @@ bool BinkTestSoundStats(HBINK bnk, uint64_t* sampleFrames, float* peak) {
     Movie* movie = FromHandle(bnk);
     *sampleFrames = movie->soundFrames;
     *peak = movie->soundPeak;
-    return movie->output != nullptr;
+    return movie->voice != nullptr;
+}
+
+bool BinkTestSoundClock(HBINK bnk, double* soundSeconds, double* queuedSeconds, double* clockSeconds) {
+    Movie* movie = FromHandle(bnk);
+    if (movie->voice == nullptr) {
+        return false;
+    }
+    int queued = MilesPcmQueuedFrames(movie->voice);
+    *soundSeconds = (double)(movie->soundFrames - queued) / movie->soundRate;
+    *queuedSeconds = (double)queued / movie->soundRate;
+    *clockSeconds = SecondsPlayed(movie);
+    return true;
 }

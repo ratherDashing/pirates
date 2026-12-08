@@ -51,7 +51,8 @@ typedef struct _SAMPLE* HSAMPLE;
 typedef struct _STREAM* HSTREAM;
 typedef UINTa HPROVIDER;
 
-// There is no DirectSound object; the game hands the digital driver to Bink through this type.
+// There is no DirectSound object; the game hands the digital driver to Bink through this type, and linux/bink
+// plays the movie's sound as a voice of that driver's mixer (src/miles_pcm.h).
 typedef void* AILLPDIRECTSOUND;
 typedef void* AILLPDIRECTSOUNDBUFFER;
 

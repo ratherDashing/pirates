@@ -1,5 +1,5 @@
-// The part of the Bink video API the game calls, implemented on FFmpeg's Bink decoder and an SDL3 audio stream
-// (linux/bink/bink.cpp). Names, signatures and the meaning of the fields follow RAD's bink.h so the game's source
+// The part of the Bink video API the game calls, implemented on FFmpeg's Bink decoder, with the sound played
+// through the Linux Miles mixer (linux/bink/bink.cpp). Names, signatures and the meaning of the fields follow RAD's bink.h so the game's source
 // compiles unchanged; nothing here is laid out for binary compatibility with binkw64.dll.
 #ifndef PIRATES_LINUX_BINK_H
 #define PIRATES_LINUX_BINK_H
@@ -79,8 +79,9 @@ RADEXPFUNC void RADEXPLINK BinkNextFrame(HBINK bnk);
 // volume: 0 is silent, 32768 the movie's own level, up to 65536 for twice that. Only track 0 plays.
 RADEXPFUNC void RADEXPLINK BinkSetVolume(HBINK bnk, U32 trackid, S32 volume);
 
-// Sound always goes to an SDL audio stream of the movie's own; choosing a sound system only says that the movies
-// opened from now on are to have sound (without the call they are silent, as when the game has no sound driver).
+// Sound goes through Miles only: after BinkSoundUseMiles(driver) the movies opened play their sound as a voice of
+// that digital driver's mixer (linux/miles), for as long as it is the open driver. Without the call, with a NULL
+// driver or after BinkSoundUseDirectSound they are silent; Bink never opens an audio device of its own.
 struct BINKSND;
 typedef S32 (RADLINK* BINKSNDOPEN)(struct BINKSND* snd, U32 freq, S32 bits, S32 chans, U32 flags, HBINK bink);
 typedef BINKSNDOPEN (RADLINK* BINKSNDSYSOPEN)(uintptr_t param);

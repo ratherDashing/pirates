@@ -6,7 +6,8 @@ What Windows and its middleware provide is replaced by:
 | path | stands in for | on |
 |---|---|---|
 | `compat/` | the Microsoft compiler's keywords and C runtime names; `<windows.h>` is Wine's SDK headers (headers only) | glibc |
-| `winshim/` | the kernel32 / user32 / shell32 / winmm calls the game and engine make; the program's entry | SDL3, POSIX |
+| `../src/platform/SdlHost.*` | the window, the event loop, keys, mouse cursor, monitors (user32): the game calls SDL here itself | SDL3 |
+| `winshim/` | the kernel32 / shell32 / winmm calls the game and engine make (files, threads, timers); the program's entry | SDL3 |
 | `d3dx/` | D3DX 9 (`d3dx9_43.dll`) | Wine's d3dx9 sources built natively, vkd3d-shader for HLSL |
 | `miles/` | Miles Sound System (`mss64.dll`): the 52 calls the game makes | a software mixer on an SDL3 audio stream |
 | `bink/` | Bink (`binkw64.dll`): the 10 calls the game makes | FFmpeg's Bink decoder |
@@ -37,12 +38,15 @@ Saves are in `$PIRATES64_DOCUMENTS/My Games/<folder name>/` (default `~/.local/s
 
 ## What differs from the Windows build
 
-- Source changes are under `#ifdef PIRATES_LINUX` (a handful: records through `...` in the text formatter, the
-  image bounds in `IsStaticSceneModel`, the scripted keys in `HeadlessScript.cpp`, SDL's shutdown in
-  `Gamepad.cpp`) or are plain portability fixes that compile the same on Windows (`va_copy`, `LONG` for an
+- Source changes are under `#ifdef PIRATES_LINUX`: the window, the message loops and the monitors in
+  `platform/Application.cpp` and `WinMain.cpp` are written on SDL there, and each user32 call elsewhere (key
+  state, cursor, window geometry) has its `platform/SdlHost.h` counterpart beside it (`linux/tools/sdlcalls.py`
+  did the single-call sites). The game's input vocabulary stays Windows' (WM_ message numbers, VK_ key codes:
+  `KeyMap.ini` is written in them); SdlHost turns SDL's events into it. The rest are a handful: records through
+  `...` in the text formatter, the image bounds in `IsStaticSceneModel`, SDL's shutdown in `Gamepad.cpp` or are plain portability fixes that compile the same on Windows (`va_copy`, `LONG` for an
   interlocked counter, two missing includes, an `i64` suffix).
 - `cpu_gate.cpp` and `CrashHandler.cpp` are not built: a crash prints a stack to stderr, there is no hang watchdog
   and no minidump.
 - No Steam presence, no file type registration, no shortcuts (the Windows shell's).
-- 3D sound is this project's stereo panner, not Miles's; movies' sound goes straight to SDL.
+- 3D sound is this project's stereo panner, not Miles's; movies' sound is a voice of the same mixer.
 - The number pad is always digits (Num Lock is not consulted), and the animated wait cursor is the system's.

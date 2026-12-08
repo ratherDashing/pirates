@@ -1,5 +1,6 @@
 // The Miles calls the game makes (linux/miles/include/mss.h): a pool of voices, each pulling float frames from a
-// decoder, resampled and mixed into one stereo SDL3 audio stream.
+// decoder, resampled and mixed into one stereo SDL3 audio stream. Movies' sound joins the mix as voices fed from
+// outside (miles_pcm.h), so this stream is the program's only one.
 #include <mss.h>
 
 #include <math.h>
@@ -12,6 +13,7 @@
 
 #include "decoder.h"
 #include "miles_internal.h"
+#include "miles_pcm.h"
 
 namespace {
 
@@ -91,6 +93,18 @@ struct _STREAM {
     bool pausedWhilePlaying;
 };
 
+// A voice outside the pool (the game sizes and counts the pool's), fed through miles_pcm.h.
+struct MilesPcmVoice {
+    // Stereo frames at the driver's rate; the ones before readFrame have been mixed.
+    std::vector<float> queue;
+    size_t readFrame = 0;
+    bool started = false;
+    float gain = 1.0f;
+    // What the last mixed block ended on, as for a sample's gains.
+    bool gainSet = false;
+    float mixedGain = 0.0f;
+};
+
 struct _DIG_DRIVER {
     int rate = 22050;
     SDL_AudioStream* output = NULL;
@@ -113,6 +127,8 @@ struct Miles {
     std::recursive_mutex mutex;
     _SAMPLE samples[MAX_SAMPLES];
     _DIG_DRIVER* driver = NULL;
+    // The fed voices of the open driver.
+    std::vector<MilesPcmVoice*> pcmVoices;
     SINTa preferences[PREFERENCE_COUNT] = {};
     AILMEMALLOCCB alloc = NULL;
     AILMEMFREECB free = NULL;
@@ -337,6 +353,30 @@ bool MixVoice(_DIG_DRIVER* dig, HSAMPLE s, float* out, int frames) {
     return false;
 }
 
+// Adds what the voice has queued, as far as it goes: an empty queue is a pause in the sound, not its end.
+void MixPcmVoice(MilesPcmVoice* voice, float* out, int frames) {
+    if (!voice->started) {
+        return;
+    }
+    if (!voice->gainSet) {
+        voice->mixedGain = voice->gain;
+        voice->gainSet = true;
+    }
+    float gain = voice->mixedGain;
+    float gainStep = (voice->gain - gain) / frames;
+    voice->mixedGain = voice->gain;
+
+    size_t queued = voice->queue.size() / 2 - voice->readFrame;
+    int count = queued < (size_t)frames ? (int)queued : frames;
+    const float* from = &voice->queue[voice->readFrame * 2];
+    for (int i = 0; i < count; i++) {
+        out[i * 2] += from[i * 2] * gain;
+        out[i * 2 + 1] += from[i * 2 + 1] * gain;
+        gain += gainStep;
+    }
+    voice->readFrame += count;
+}
+
 void Mix(_DIG_DRIVER* dig, float* out, int frames) {
     if (frames <= 0) {
         return;
@@ -355,6 +395,9 @@ void Mix(_DIG_DRIVER* dig, float* out, int frames) {
             s->status = SMP_DONE;
             ended[endedCount++] = s;
         }
+    }
+    for (MilesPcmVoice* voice : m.pcmVoices) {
+        MixPcmVoice(voice, out, frames);
     }
     for (int i = 0; i < frames * 2; i++) {
         out[i] = out[i] < -1.0f ? -1.0f : out[i] > 1.0f ? 1.0f : out[i];
@@ -401,6 +444,69 @@ uint64_t MilesMixedFrames() {
     return State().driver != NULL ? State().driver->mixedFrames : 0;
 }
 
+MilesPcmVoice* MilesPcmOpen(void* digitalDriver, int* rate) {
+    Miles& m = State();
+    Lock lock(m.mutex);
+    if (digitalDriver == NULL || m.driver != digitalDriver) {
+        return NULL;
+    }
+    MilesPcmVoice* voice = new MilesPcmVoice;
+    m.pcmVoices.push_back(voice);
+    *rate = m.driver->rate;
+    return voice;
+}
+
+void MilesPcmClose(MilesPcmVoice* voice) {
+    if (voice == NULL) {
+        return;
+    }
+    Miles& m = State();
+    {
+        Lock lock(m.mutex);
+        for (size_t i = 0; i < m.pcmVoices.size(); i++) {
+            if (m.pcmVoices[i] == voice) {
+                m.pcmVoices.erase(m.pcmVoices.begin() + i);
+                break;
+            }
+        }
+    }
+    delete voice;
+}
+
+void MilesPcmStart(MilesPcmVoice* voice) {
+    Lock lock(State().mutex);
+    if (voice != NULL) {
+        voice->started = true;
+    }
+}
+
+void MilesPcmWrite(MilesPcmVoice* voice, const float* stereoFrames, int frames, int maxQueuedFrames) {
+    if (voice == NULL || frames <= 0) {
+        return;
+    }
+    Lock lock(State().mutex);
+    std::vector<float>& queue = voice->queue;
+    queue.insert(queue.end(), stereoFrames, stereoFrames + (size_t)frames * 2);
+    // The mixed frames go, and with them whatever is over the limit.
+    size_t queued = queue.size() / 2 - voice->readFrame;
+    size_t limit = maxQueuedFrames > 0 ? (size_t)maxQueuedFrames : 0;
+    size_t dropped = voice->readFrame + (queued > limit ? queued - limit : 0);
+    queue.erase(queue.begin(), queue.begin() + dropped * 2);
+    voice->readFrame = 0;
+}
+
+int MilesPcmQueuedFrames(MilesPcmVoice* voice) {
+    Lock lock(State().mutex);
+    return voice != NULL ? (int)(voice->queue.size() / 2 - voice->readFrame) : 0;
+}
+
+void MilesPcmSetGain(MilesPcmVoice* voice, float gain) {
+    Lock lock(State().mutex);
+    if (voice != NULL) {
+        voice->gain = gain < 0.0f ? 0.0f : gain;
+    }
+}
+
 S32 AILCALL AIL_startup(void) {
     Lock lock(State().mutex);
     State().ResetPreferences();
@@ -425,7 +531,10 @@ SINTa AILCALL AIL_set_preference(U32 number, SINTa value) {
 char* AILCALL AIL_set_redist_directory(char const* dir) {
     Miles& m = State();
     Lock lock(m.mutex);
-    snprintf(m.redistDirectory, sizeof(m.redistDirectory), "%s", dir != NULL ? dir : "");
+    // (Not snprintf: under the compatibility headers that is the game's own in linux/winshim, which the test
+    // programs do not link.)
+    strncpy(m.redistDirectory, dir != NULL ? dir : "", sizeof(m.redistDirectory) - 1);
+    m.redistDirectory[sizeof(m.redistDirectory) - 1] = 0;
     return m.redistDirectory;
 }
 
@@ -484,6 +593,8 @@ void AILCALL AIL_close_digital_driver(HDIGDRIVER dig) {
             return;
         }
         m.driver = NULL;
+        // Their owners still hold them and close them; they are only no longer mixed.
+        m.pcmVoices.clear();
         for (int i = 0; i < MAX_SAMPLES; i++) {
             if (m.samples[i].status != SMP_FREE) {
                 ReleaseSample(&m.samples[i]);
