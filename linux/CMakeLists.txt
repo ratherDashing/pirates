@@ -23,7 +23,7 @@ endif()
 
 option(PIRATES_ASAN "Build with AddressSanitizer" OFF)
 if(PIRATES_ASAN)
-  add_compile_options(-fsanitize=address -fno-omit-frame-pointer)
+  add_compile_options(-fsanitize=address -fsanitize-recover=address -fno-omit-frame-pointer)
   add_link_options(-fsanitize=address)
 endif()
 
