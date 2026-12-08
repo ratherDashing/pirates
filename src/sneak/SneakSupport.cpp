@@ -1046,6 +1046,12 @@ static __forceinline void UpdateSneakGuard(int index)
             if (step <= 1 && g_sneakPlayerCellX == x && g_sneakPlayerCellY == y && distance < s_sneakArrestRange
                 && !(player.flags & SPF_CLIMBING)) {
                 guard.flags |= SGF_ARRESTING;
+#ifdef PIRATES_MODERN
+                // The pad: the guard's hand on the collar.
+                if (g_sneakCaughtTime == 0) {
+                    PulseGamepadRumble(0.8f, 300);
+                }
+#endif
                 g_sneakCaughtTime = 1;
             }
         }

@@ -24,6 +24,8 @@
 #include "menu/PauseMenu.h"
 #include "platform/WinMain.h"
 #ifdef PIRATES_MODERN
+#include "dance/Dance.h"
+#include "duel/Duel.h"
 #include "platform/Gamepad.h"
 #endif
 #include "render/FrameRender.h"
@@ -95,6 +97,16 @@ static const char* const s_windowModeNames[WMODE_COUNT] = {
     "Borderless Full Screen",
 };
 static int s_monitorCount;  // the monitors when the page was opened (platform/Application.h's GetMonitorList)
+
+// The Controller Settings page. The dead zone's slider moves in steps of s_deadZoneStepSize; s_deadZoneStep is the
+// step last applied, so a Config.ini value between steps stays until the slider is moved. The rumble's choices are
+// Off and s_vibrationStepPercent apart up to the full strength; the duel's chord times are s_duelChordChoices.
+static const float s_deadZoneStepSize = 0.05f;
+static int s_deadZoneStep;
+static const int s_vibrationStepPercent = 25;
+static const int s_duelChordChoices[] = {0, 35, DUEL_CHORD_MS_DEFAULT, 120, 200};
+static const int s_duelChordChoiceCount = (int)(sizeof(s_duelChordChoices) / sizeof(s_duelChordChoices[0]));
+static const char* const s_timingLeniencyNames[] = {"Original", "Relaxed", "Very Relaxed"};
 
 // The Challenge pages' check boxes: the row, its widget's name and its setting.
 struct ChallengeCheckRow {
@@ -169,8 +181,13 @@ static __forceinline bool IsOptionRowShown(int row)
     case OPT_Monitor:
         return s_monitorCount > 1;
     case OPT_ControllerLayout:
+    case OPT_DeadZone:
+    case OPT_DeadZoneShape:
     case OPT_Vibration:
-        // Off in Config.ini (Gamepad = 0), the pads are not read: no rows for them (D16).
+    case OPT_NintendoLayout:
+    case OPT_DuelChordTime:
+        // Off in Config.ini (Gamepad = 0), the pads are not read: no rows for them (D16). The Controller Settings
+        // page keeps its timing rows, which are the keyboard's too.
         return g_bGamepadEnabled;
 #endif
     }
@@ -227,6 +244,12 @@ FxDragWidget* AddOptionSlider(const char* name, const char* model, int row, floa
             slider->SetStepX((int)(slider->m_stepCountX * channel->m_volume));
         }
         break;
+#ifdef PIRATES_MODERN
+    case OPT_DeadZone:
+        s_deadZoneStep = (int)(GetGamepadDeadZone() / s_deadZoneStepSize + 0.5f);
+        slider->SetStepX(s_deadZoneStep);
+        break;
+#endif
     }
     ShowOptionWidget(slider);
     return slider;
@@ -463,8 +486,8 @@ void SetOptionLabel(int row)
     case OPT_ControllerLayout:
         g_textFormatter.SetText("Controller Layout");
         break;
-    case OPT_Vibration:
-        g_textFormatter.SetText(g_bGamepadVibration ? "Controller Vibration: On" : "Controller Vibration: Off");
+    case OPT_ControllerSettings:
+        g_textFormatter.SetText("Controls and Timing");
         break;
     case OPT_ShipHails:
         g_textFormatter.SetText(g_shipHailPercent <= 100   ? "Ship Hails: Normal"
@@ -549,6 +572,35 @@ void SetOptionLabel(int row)
         break;
     case OPT_ExitRelationsSettings:
         g_textFormatter.SetText("Exit Relations Settings");
+        break;
+    case OPT_DeadZone:
+        g_textFormatter.SetText("Stick Dead Zone");
+        break;
+    case OPT_DeadZoneShape:
+        g_textFormatter.SetText("Dead Zone Shape");
+        break;
+    case OPT_Vibration:
+        g_textFormatter.SetText("Vibration");
+        break;
+    case OPT_NintendoLayout:
+        g_textFormatter.SetText("Nintendo Button Layout");
+        break;
+    case OPT_DuelChordTime:
+        g_textFormatter.SetText("Duel Button Chord Time");
+        break;
+    case OPT_DanceTiming:
+        g_textFormatter.SetText("Dance Timing");
+        break;
+    case OPT_DuelTiming:
+        g_textFormatter.SetText("Duel Timing");
+        break;
+#ifdef PIRATES_LINUX
+    case OPT_SteamKeyboard:
+        g_textFormatter.SetText("Steam On-screen Keyboard");
+        break;
+#endif
+    case OPT_ExitControllerSettings:
+        g_textFormatter.SetText("Exit Controls and Timing");
         break;
 #endif
     case OPT_AbandonGame:
@@ -685,6 +737,36 @@ void DrawOptionValue(int row, NiPointer<FxWidget>* widgets, int x, int y)
         g_textFormatter.SetText(value);
         g_hudTextSize = 100;
         DrawHudText(NULL, g_strBuffer, x, y, 100, 0xffffffff, HUD_ALIGN_LEFT, -1, 0);
+    } else if (row == OPT_DeadZone) {
+        // Beside the slider, as the resolution's.
+        String text;
+        text.Format("%.2f", GetGamepadDeadZone());
+        DrawHudText(NULL, text.m_chars, x + 198, y + 4, 85, 0xffffffff, HUD_ALIGN_LEFT, -1, 0);
+    } else if (row == OPT_DeadZoneShape || row == OPT_Vibration || row == OPT_NintendoLayout
+               || row == OPT_DuelChordTime || row == OPT_DanceTiming || row == OPT_DuelTiming) {
+        String text;
+        if (row == OPT_DeadZoneShape) {
+            text = g_gamepadDeadZoneShape == GAMEPAD_DEAD_ZONE_AXIAL ? "Original (Per Axis)" : "Radial";
+        } else if (row == OPT_Vibration) {
+            if (!g_bGamepadVibration || g_gamepadRumbleStrength <= 0) {
+                text = "Off";
+            } else {
+                text.Format("%d%%", g_gamepadRumbleStrength);
+            }
+        } else if (row == OPT_NintendoLayout) {
+            text = g_gamepadNintendoLayout != 0 ? "By Label" : "By Position";
+        } else if (row == OPT_DuelChordTime) {
+            if (g_duelChordMs <= 0) {
+                text = "Off (Original)";
+            } else {
+                text.Format("%d ms", g_duelChordMs);
+            }
+        } else {
+            int level = row == OPT_DanceTiming ? g_danceLeniency : g_duelLeniency;
+            text = s_timingLeniencyNames[level < 0 ? 0 : level > 2 ? 2 : level];
+        }
+        g_hudTextSize = 100;
+        DrawHudText(NULL, text.m_chars, x, y, 100, 0xffffffff, HUD_ALIGN_LEFT, -1, 0);
 #endif
     }
 }
@@ -710,7 +792,7 @@ int MeasureOptionRows(int first, int last, NiPointer<FxWidget>* widgets, bool wi
 #ifdef PIRATES_MODERN
         // The Challenge pages' values (a check box or a choice's name) are placed as the video page's are (no page of
         // the original has check boxes alone, so their narrower room is untried).
-        if (row >= OPT_CHALLENGE_FIRST && row <= OPT_RELATIONS_LAST) {
+        if (row >= OPT_CHALLENGE_FIRST && row <= OPT_CONTROLLER_LAST) {
             hasSlider = true;
         }
 #endif
@@ -846,6 +928,16 @@ void ShowOptionRows(int first, int last, int centreX, NiPointer<FxWidget>* widge
         case OPT_VSync:
             widgets[row] = AddOptionCheckBox("VSyncCheckbox", "CheckBox24_24.kfm", OPT_VSync, g_bVsync, x, y + 4.0f);
             break;
+        case OPT_DeadZone:
+            widgets[row] = AddOptionSlider("DeadZoneSlider", "ScrollThumb.kfm", OPT_DeadZone, x, y, 118.75f,
+                                           (int)(GAMEPAD_DEAD_ZONE_MAX / s_deadZoneStepSize + 0.5f));
+            break;
+#ifdef PIRATES_LINUX
+        case OPT_SteamKeyboard:
+            widgets[row] = AddOptionCheckBox("SteamKeyboardCheckbox", "CheckBox24_24.kfm", OPT_SteamKeyboard,
+                                             g_bSteamKeyboard, x, y + 4.0f);
+            break;
+#endif
 #endif
         case OPT_MasterVolume:
             widgets[row] = AddOptionSlider("MasterVolume", "ScrollThumb.kfm", OPT_MasterVolume, x, y, 118.75f, 19);
@@ -995,6 +1087,24 @@ void ApplyOptionRows(int first, int last, NiPointer<FxWidget>* widgets)
         case OPT_VSync:
             checkBox->SetChecked(g_bVsync);
             break;
+        case OPT_DeadZone: {
+            // The slider moved: its step, at once. Otherwise follow the setting when the shape's change moved it.
+            int settingStep = (int)(GetGamepadDeadZone() / s_deadZoneStepSize + 0.5f);
+            if (slider->GetStepX() != s_deadZoneStep) {
+                s_deadZoneStep = slider->GetStepX();
+                SetGamepadDeadZone(s_deadZoneStep * s_deadZoneStepSize);
+                PlayMenuSound(MNS_MouseOver);
+            } else if (settingStep != s_deadZoneStep) {
+                s_deadZoneStep = settingStep;
+                slider->SetStepX(settingStep);
+            }
+            break;
+        }
+#ifdef PIRATES_LINUX
+        case OPT_SteamKeyboard:
+            checkBox->SetChecked(g_bSteamKeyboard);
+            break;
+#endif
 #endif
         case OPT_MasterVolume:
             if (g_bEnableSound) {
@@ -1027,6 +1137,64 @@ void ApplyOptionRows(int first, int last, NiPointer<FxWidget>* widgets)
 }
 
 #ifdef PIRATES_MODERN
+// A choice of the Controller Settings page one step on (step 1: a click, A, right) or back (-1: left), round at the
+// ends; false for a row that is not one. A value from Config.ini between the steps goes to the next step that way.
+static bool StepControllerChoice(int row, int step)
+{
+    switch (row) {
+    case OPT_DeadZoneShape: {
+        // A dead zone at the old shape's default takes the new one's; one the player set stays.
+        float deadZone = GetGamepadDeadZone();
+        float oldDefault = GetGamepadDeadZoneDefault(g_gamepadDeadZoneShape);
+        g_gamepadDeadZoneShape = g_gamepadDeadZoneShape == GAMEPAD_DEAD_ZONE_AXIAL ? GAMEPAD_DEAD_ZONE_RADIAL
+                                                                                   : GAMEPAD_DEAD_ZONE_AXIAL;
+        if (deadZone > oldDefault - 0.0005f && deadZone < oldDefault + 0.0005f) {
+            SetGamepadDeadZone(GetGamepadDeadZoneDefault(g_gamepadDeadZoneShape));
+        }
+        return true;
+    }
+    case OPT_Vibration: {
+        // Off, then 25, 50, 75 and 100 percent. Off is Vibration = 0, which keeps the strength last chosen.
+        int strength = g_bGamepadVibration ? g_gamepadRumbleStrength : 0;
+        if (step > 0) {
+            strength = strength >= GAMEPAD_RUMBLE_STRENGTH_MAX
+                           ? 0
+                           : (strength / s_vibrationStepPercent + 1) * s_vibrationStepPercent;
+        } else {
+            strength = strength <= 0 ? GAMEPAD_RUMBLE_STRENGTH_MAX
+                                     : (strength - 1) / s_vibrationStepPercent * s_vibrationStepPercent;
+        }
+        g_bGamepadVibration = strength > 0;
+        if (strength > 0) {
+            g_gamepadRumbleStrength = strength;
+        }
+        return true;
+    }
+    case OPT_NintendoLayout:
+        g_gamepadNintendoLayout = g_gamepadNintendoLayout != 0 ? 0 : 1;
+        return true;
+    case OPT_DuelChordTime: {
+        int choice = step > 0 ? 0 : s_duelChordChoiceCount - 1;
+        for (int i = 0; i < s_duelChordChoiceCount; i++) {
+            int candidate = step > 0 ? s_duelChordChoices[i] : s_duelChordChoices[s_duelChordChoiceCount - 1 - i];
+            if (step > 0 ? candidate > g_duelChordMs : candidate < g_duelChordMs) {
+                choice = step > 0 ? i : s_duelChordChoiceCount - 1 - i;
+                break;
+            }
+        }
+        g_duelChordMs = s_duelChordChoices[choice];
+        return true;
+    }
+    case OPT_DanceTiming:
+        g_danceLeniency = (g_danceLeniency + step + DANCE_LENIENCY_MAX + 1) % (DANCE_LENIENCY_MAX + 1);
+        return true;
+    case OPT_DuelTiming:
+        g_duelLeniency = (g_duelLeniency + step + DUEL_LENIENCY_MAX + 1) % (DUEL_LENIENCY_MAX + 1);
+        return true;
+    }
+    return false;
+}
+
 // The pad's legend (ui/PadLegend.h) of the list from first, with the cursor on a row. The main list in the pause menu
 // has the pause menu's own Options legend (menu/PauseMenu.cpp's GetPauseMenuPageLegend): B resumes (the tabs' LB / RB
 // are drawn by the pause menu at the ends of its tab bar).
@@ -1040,6 +1208,9 @@ static const char* GetOptionsPageLegend(int first, int cursor, NiPointer<FxWidge
     }
     if (cursor >= 0 && widgets[cursor] != NULL && NiIsKindOf(FxDragWidget, widgets[cursor])) {
         return "<DPADLEFT> <DPADRIGHT> Adjust   <B> Back";
+    }
+    if (first == OPT_CONTROLLER_FIRST && cursor >= OPT_DeadZoneShape && cursor <= OPT_DuelTiming) {
+        return "<DPADLEFT> <DPADRIGHT> Change   <B> Back";
     }
     return "<A> Select   <B> Back";
 }
@@ -1226,6 +1397,7 @@ void RunOptionsPage(bool filesEnabled)
 #ifdef PIRATES_MODERN
         case INPUT_KEY_REGION + OPT_ExitChallengeSettings:
         case INPUT_KEY_REGION + OPT_ExitRelationsSettings:
+        case INPUT_KEY_REGION + OPT_ExitControllerSettings:
 #endif
         case INPUT_KEY_REGION + OPT_Return:
             PlayMenuSound(MNS_Back);
@@ -1287,6 +1459,14 @@ void RunOptionsPage(bool filesEnabled)
             last = OPT_RELATIONS_LAST;
             ShowOptionRows(first, last, centreX, widgets);
             goto newList;
+        case INPUT_KEY_REGION + OPT_ControllerSettings:
+            QueuePlaySound2D(S2D_Generic_IFSelect, -1, -1, -1, NULL, -1.0f, -1);
+            mainListRow = OPT_ControllerSettings;
+            centreX = g_hudWidth / 2 - s_videoListShift;
+            first = OPT_CONTROLLER_FIRST;
+            last = OPT_CONTROLLER_LAST;
+            ShowOptionRows(first, last, centreX, widgets);
+            goto newList;
 #endif
         case INPUT_KEY_REGION + OPT_AudioSettings:
             QueuePlaySound2D(S2D_Generic_IFSelect, -1, -1, -1, NULL, -1.0f, -1);
@@ -1312,12 +1492,23 @@ void RunOptionsPage(bool filesEnabled)
                 && NiIsKindOf(FxDragWidget, widgets[cursor])) {
                 NiDynamicCast(FxDragWidget, widgets[cursor])->StepBackX();
             }
+#ifdef PIRATES_MODERN
+            // The Controller Settings page's choices step both ways.
+            else if (first == OPT_CONTROLLER_FIRST && cursor != -1 && StepControllerChoice(cursor, -1)) {
+                QueuePlaySound2D(S2D_Generic_IFCheckBoxClick, -1, -1, -1, NULL, -1.0f, -1);
+            }
+#endif
             break;
         case INPUT_KEY_VIRTUAL + VK_RIGHT:
             if (cursor != -1 && widgets[cursor] != NULL && !widgets[cursor]->m_disabled
                 && NiIsKindOf(FxDragWidget, widgets[cursor])) {
                 NiDynamicCast(FxDragWidget, widgets[cursor])->StepForwardX();
             }
+#ifdef PIRATES_MODERN
+            else if (first == OPT_CONTROLLER_FIRST && cursor != -1 && StepControllerChoice(cursor, 1)) {
+                QueuePlaySound2D(S2D_Generic_IFCheckBoxClick, -1, -1, -1, NULL, -1.0f, -1);
+            }
+#endif
             break;
         case INPUT_KEY_VIRTUAL + VK_UP:
             for (;;) {
@@ -1523,10 +1714,23 @@ void RunOptionsPage(bool filesEnabled)
             QueuePlaySound2D(S2D_Generic_IFSelect, -1, -1, -1, NULL, -1.0f, -1);
             RunControlsPage();
             break;
+        case INPUT_KEY_REGION + OPT_DeadZoneShape:
         case INPUT_KEY_REGION + OPT_Vibration:
-            g_bGamepadVibration = !g_bGamepadVibration;
+        case INPUT_KEY_REGION + OPT_NintendoLayout:
+        case INPUT_KEY_REGION + OPT_DuelChordTime:
+        case INPUT_KEY_REGION + OPT_DanceTiming:
+        case INPUT_KEY_REGION + OPT_DuelTiming:
+            // At once (a dance under way keeps its timing to its end); written to Config.ini when the page closes.
+            StepControllerChoice(key - INPUT_KEY_REGION, 1);
             QueuePlaySound2D(S2D_Generic_IFCheckBoxClick, -1, -1, -1, NULL, -1.0f, -1);
             break;
+#ifdef PIRATES_LINUX
+        case INPUT_KEY_REGION + OPT_SteamKeyboard:
+            // Taken at the next name entry.
+            g_bSteamKeyboard = !g_bSteamKeyboard;
+            QueuePlaySound2D(S2D_Generic_IFCheckBoxClick, -1, -1, -1, NULL, -1.0f, -1);
+            break;
+#endif
         case INPUT_KEY_REGION + OPT_ShipHails:
             // Normal (the original's time), then one and a half, two and three times it; at once, written to
             // Config.ini when the page closes. A value from Config.ini between the steps goes to the next step.

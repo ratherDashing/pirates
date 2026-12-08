@@ -13,6 +13,7 @@
 #include "core/Angles.h"
 #ifdef PIRATES_MODERN
 #include "core/FrameTime.h"
+#include "core/Remarks.h"
 #endif
 #include "core/String.h"
 #include "core/TextFormat.h"
@@ -25,6 +26,9 @@
 #include "game/GameState.h"
 #include "game/ShipSpawn.h"
 #include "input/Input.h"
+#ifdef PIRATES_MODERN
+#include "platform/MovieAndGamepad.h"
+#endif
 #include "menu/IntroScene.h"
 #include "menu/PauseMenu.h"
 #include "render/CameraOrbit.h"
@@ -553,6 +557,44 @@ static const double DUEL_TICK_MS = 31.25;
 static const int DUEL_NOMINAL_DT = 12;
 // The original's ceiling on dt: below 19 frames a second the duel slows down rather than step further.
 static const double DUEL_MAX_TICKS = 20.0 / DUEL_NOMINAL_DT;
+
+int g_duelLeniency = DUEL_LENIENCY_OFF;
+
+static int GetDuelLeniency()
+{
+    return g_duelLeniency < DUEL_LENIENCY_OFF   ? DUEL_LENIENCY_OFF
+           : g_duelLeniency > DUEL_LENIENCY_MAX ? DUEL_LENIENCY_MAX
+                                                : g_duelLeniency;
+}
+
+// How far into its animation an answer to a lunge must be (lead) once the leniency is taken off it: the player's
+// answer to the opponent's lunge needs half the lead on the first level and none on the second.
+static int GetDuelAnswerLead(int lead, bool bPlayersAnswer)
+{
+    if (bPlayersAnswer) {
+        switch (GetDuelLeniency()) {
+        case DUEL_LENIENCY_RELAXED:
+            return lead / 2;
+        case DUEL_LENIENCY_VERY_RELAXED:
+            return 0;
+        }
+    }
+    return lead;
+}
+
+// Remarks (/R1:Duel): each move as it starts and each moment of contact, with the other fighter's animation time.
+static const char* s_duelRemarksGroup = "Duel";
+static const char* s_duelRemarksGroupId = RegisterRemarkGroup(s_duelRemarksGroup);
+
+static bool OutputDuelRemarksF(int level, const char* format, ...)
+{
+    if (!g_bOutputRemarks || (level != RL_Always && g_remarkLevels == 0)) {
+        return false;
+    }
+    va_list args;
+    va_start(args, format);
+    return OutputRemarksVF(s_duelRemarksGroup, level, format, args);
+}
 
 // cameraTime += (target - cameraTime) / 7, the original's step a tick, over a frame of `ticks` ticks; the fraction of
 // the time is kept in *carry so that short frames still move it.
@@ -2048,18 +2090,37 @@ DuelOutcome* Duel(int stage, DuelOutcome* pOutcome, int playerCrew, int playerLe
                 fighter.anim = fighter.queuedAnim;
                 fighter.queuedAnim = -1;
                 // A parry against the lunge early in it turns into a riposte (moves 3 and 5).
+#ifdef PIRATES_MODERN
+                // Leniency (duel/Duel.h): the player's riposte window, the random point in the lunge's first third
+                // his answer must come before, is half as long again a level.
+                int riposteScale = i == 0 ? 2 + GetDuelLeniency() : 2;
+                if (g_difficulty != 0 && (i == 0 || g_duelOpponentLevel > 1) && fighter.deckPos > -DUEL_DECK_END &&
+                    fighter.deckPos < DUEL_DECK_END && abs(fighter.deckPos - g_duelStairsRetreatPos) > 2 &&
+                    fighter.move == DS_Jump && other.move == DS_LowSlash &&
+                    other.animTime < rand1(other.animLength / 3) * riposteScale / 2 &&
+                    !(other.flags & (DFF_Feint | DFF_Withdrawing))) {
+#else
                 if (g_difficulty != 0 && (i == 0 || g_duelOpponentLevel > 1) && fighter.deckPos > -DUEL_DECK_END &&
                     fighter.deckPos < DUEL_DECK_END && abs(fighter.deckPos - g_duelStairsRetreatPos) > 2 &&
                     fighter.move == DS_Jump && other.move == DS_LowSlash &&
                     other.animTime < rand1(other.animLength / 3) && !(other.flags & (DFF_Feint | DFF_Withdrawing))) {
+#endif
                     fighter.move = DS_Swing;
                     fighter.anim = DAN_RopeSwingAttack;
                     fighter.flags = fighter.flags | DFF_Riposte;
                 }
+#ifdef PIRATES_MODERN
+                if (g_difficulty != 0 && (i == 0 || g_duelOpponentLevel > 1) && fighter.deckPos > -DUEL_DECK_END &&
+                    fighter.deckPos < DUEL_DECK_END && abs(fighter.deckPos - g_duelStairsRetreatPos) > 2 &&
+                    fighter.move == DS_Duck && other.move == DS_HighChop &&
+                    other.animTime < rand1(other.animLength / 3) * riposteScale / 2 &&
+                    !(other.flags & (DFF_Feint | DFF_Withdrawing))) {
+#else
                 if (g_difficulty != 0 && (i == 0 || g_duelOpponentLevel > 1) && fighter.deckPos > -DUEL_DECK_END &&
                     fighter.deckPos < DUEL_DECK_END && abs(fighter.deckPos - g_duelStairsRetreatPos) > 2 &&
                     fighter.move == DS_Duck && other.move == DS_HighChop &&
                     other.animTime < rand1(other.animLength / 3) && !(other.flags & (DFF_Feint | DFF_Withdrawing))) {
+#endif
                     fighter.move = DS_Dodge;
                     fighter.anim = DAN_DodgeAttack;
                     fighter.flags = fighter.flags | DFF_Riposte;
@@ -2069,6 +2130,12 @@ DuelOutcome* Duel(int stage, DuelOutcome* pOutcome, int playerCrew, int playerLe
                 }
                 fighter.flags = fighter.flags & ~(DFF_Hinted | DFF_Withdrawing | DFF_Contact);
                 fighter.animTime = 0;
+#ifdef PIRATES_MODERN
+                OutputDuelRemarksF(RL_Info,
+                                   "start: tick %.2f fighter %d move %d (anim %d); other move %d at %d of %d ms",
+                                   tickTime, i, fighter.move, fighter.anim, other.move, other.animTime,
+                                   other.animLength);
+#endif
                 // The player stepping back into something on the deck stumbles over it (and it is gone).
                 int obstacle = fighter.deckPos + 8;
                 if (i == 0 && !(g_duelFighters[0].flags & DFF_Feint)) {
@@ -2213,10 +2280,24 @@ DuelOutcome* Duel(int stage, DuelOutcome* pOutcome, int playerCrew, int playerLe
                 int otherAnim = other.anim;
                 int otherAnimTime = other.animTime;
                 int pushed = front;
+#ifdef PIRATES_MODERN
+                // How far into its animation the other fighter's answer to this lunge must be. Leniency
+                // (duel/Duel.h): less for the player's answer to the opponent's lunge, and likewise for his block of a
+                // chop or slash below.
+                int answerFrom = GetDuelAnswerLead(other.animLength / 6, i != 0);
+                int contactMove = fighter.move;
+                int contactOtherMove = other.move;
+                eDuelFighterFlags flagsBefore = fighter.flags;
+#endif
                 switch (fighter.move) {
                 case DS_QuickThrust:
+#ifdef PIRATES_MODERN
+                    if ((other.move == DS_Parry || other.move == DS_Dodge || other.move == DS_Swing) &&
+                        otherAnimTime > answerFrom && otherAnimTime < other.animLength * 4 / 5) {
+#else
                     if ((other.move == DS_Parry || other.move == DS_Dodge || other.move == DS_Swing) &&
                         otherAnimTime > other.animLength / 6 && otherAnimTime < other.animLength * 4 / 5) {
+#endif
                         goto blocked;
                     }
                     if (i != 0) {
@@ -2301,16 +2382,29 @@ DuelOutcome* Duel(int stage, DuelOutcome* pOutcome, int playerCrew, int playerLe
                         } else {
                             advantage += push;
                         }
+#ifdef PIRATES_MODERN
+                    } else if (((other.move == DS_Jump && fighter.move == DS_LowSlash) ||
+                                (other.move == DS_Duck && fighter.move == DS_HighChop) ||
+                                (g_difficulty == 0 && i != 0 && other.move == DS_Parry)) &&
+                        otherAnimTime > answerFrom && otherAnimTime < other.animLength * 4 / 5) {
+#else
                     } else if (((other.move == DS_Jump && fighter.move == DS_LowSlash) ||
                                 (other.move == DS_Duck && fighter.move == DS_HighChop) ||
                                 (g_difficulty == 0 && i != 0 && other.move == DS_Parry)) &&
                         otherAnimTime > other.animLength / 6 && otherAnimTime < other.animLength * 4 / 5) {
+#endif
                         // Parried.
                         fighter.anim = fighter.move != DS_HighChop ? DAN_LowSlashMiss : DAN_HighChopMiss;
                         fighter.flags = fighter.flags | DFF_Missed;
                         advantage += push;
+#ifdef PIRATES_MODERN
+                    } else if (i == 1 && g_duelFighters[0].move == DS_Parry &&
+                               g_duelFighters[0].animTime >
+                                   GetDuelAnswerLead(rand1(g_duelFighters[0].animLength / 4), true)) {
+#else
                     } else if (i == 1 && g_duelFighters[0].move == DS_Parry &&
                                g_duelFighters[0].animTime > rand1(g_duelFighters[0].animLength / 4)) {
+#endif
                         // The player's block catches the opponent's lunge.
                         g_duelFighters[0].anim =
                             g_duelFighters[1].move != DS_HighChop ? DAN_ParryRetreatLow : DAN_ParryRetreatHigh;
@@ -2400,6 +2494,28 @@ DuelOutcome* Duel(int stage, DuelOutcome* pOutcome, int playerCrew, int playerLe
                     }
                     break;
                 }
+#ifdef PIRATES_MODERN
+                {
+                    int flagsSet = fighter.flags & ~flagsBefore;
+                    OutputDuelRemarksF(
+                        RL_Info, "contact: tick %.2f fighter %d move %d at %d ms; other move %d at %d of %d ms (answer "
+                                 "from %d to %d): %s, front %d, advantage %d",
+                        tickTime, i, contactMove, animTime, contactOtherMove, otherAnimTime, other.animLength,
+                        answerFrom, other.animLength * 4 / 5,
+                        (flagsSet & DFF_Landed)                   ? "LANDED"
+                        : (flagsSet & DFF_Missed) == DFF_Missed   ? "PARRIED"
+                        : (flagsSet & DFF_Blocked)                ? "BLOCKED"
+                        : (flagsSet & DFF_Evaded)                 ? "EVADED"
+                                                                  : "nothing",
+                        front, advantage);
+                    // The pad: a thump for a blow taken, a lighter one for a blow landed, a tick for one turned.
+                    if (flagsSet & DFF_Landed) {
+                        PulseGamepadRumble(i != 0 ? 0.8f : 0.45f, i != 0 ? 250 : 150);
+                    } else if (i != 0 && (flagsSet & DFF_Missed)) {
+                        PulseGamepadRumble(0.3f, 100);
+                    }
+                }
+#endif
                 if (front != pushed) {
                     // A fighter driven back onto the stairs (g_duelStairsAdvancePos behind the opponent,
                     // g_duelStairsRetreatPos behind the player): both play the stage's animations over them, on the

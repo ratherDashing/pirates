@@ -346,6 +346,7 @@
     <ClCompile Include="src\ui\FFont.cpp" />
     <ClCompile Include="src\ui\PadGlyphs.cpp" />
     <ClCompile Include="src\ui\ControlsPage.cpp" />
+    <ClCompile Include="src\ui\NamePicker.cpp" />
     <ClCompile Include="src\ui\PadLegend.cpp" />
     <ClCompile Include="src\core\PathFinder.cpp" />
     <ClCompile Include="src\core\String.cpp" />
@@ -614,6 +615,7 @@
     <ClInclude Include="src\town\TradeScreen.h" />
     <ClInclude Include="src\ui\CareerScreen.h" />
     <ClInclude Include="src\ui\FFont.h" />
+    <ClInclude Include="src\ui\NamePicker.h" />
     <ClInclude Include="src\ui\PadGlyphs.h" />
     <ClInclude Include="src\ui\ControlsPage.h" />
     <ClInclude Include="src\ui\FleetStatusScreen.h" />

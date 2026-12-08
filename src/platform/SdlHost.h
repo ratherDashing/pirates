@@ -47,6 +47,24 @@ void SdlPostQuit(int exitCode);
 // When the message SdlPollMessage last gave was made, in GetTickCount's milliseconds.
 LONG SdlMessageTime();
 
+// ---- Typed text
+// Printable characters come as WM_CHAR two ways. Outside a text entry they are made of the key presses themselves
+// (the key's character in the keyboard's layout, with Shift and Caps Lock): the game's keys are characters (KeyMap.ini
+// binds 'a', not VK_A), and SDL's text input stays off, so no input method or on-screen keyboard is up while the game
+// is played. Between SdlBeginTextEntry and SdlEndTextEntry (a name being typed) SDL's text input is on and the
+// characters are its text events: input methods and dead keys work, and where SDL has an on-screen keyboard to ask
+// for, it asks (on X11, Steam's: Steam sets SDL_HINT_ENABLE_STEAM_SCREEN_KEYBOARD for a game started from Big Picture
+// or the Deck's Gaming Mode, and SDL then opens Steam's keyboard at SDL_StartTextInput and closes it at
+// SDL_StopTextInput).
+// area: the field typed into, in client pixels (NULL: unknown), so an on-screen keyboard can keep clear of it.
+void SdlBeginTextEntry(const RECT* area);
+void SdlEndTextEntry();
+// SDL's text input is on (SDL_TextInputActive).
+bool SdlTextEntryActive();
+// Config.ini's [Modern] SteamKeyboard: false keeps SDL from asking for an on-screen keyboard at a text entry
+// (SDL_HINT_ENABLE_SCREEN_KEYBOARD "0", which SDL reads at each SDL_StartTextInput); true leaves it to SDL and Steam.
+extern bool g_bSteamKeyboard;
+
 // ---- Keys
 // Bit 15: the key (or mouse button) is down now, while the window has the keyboard.
 SHORT SdlKeyState(int virtualKey);

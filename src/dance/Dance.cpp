@@ -17,6 +17,7 @@
 #include "core/AssetIndex.h"
 #ifdef PIRATES_MODERN
 #include "core/FrameTime.h"
+#include "core/Remarks.h"
 #endif
 #include "core/TextFormat.h"
 #include "dance/DanceSupport.h"
@@ -24,6 +25,9 @@
 #include "game/GameState.h"
 #include "game/ShipSpawn.h"
 #include "input/Input.h"
+#ifdef PIRATES_MODERN
+#include "platform/MovieAndGamepad.h"
+#endif
 #include "menu/PauseMenu.h"
 #include "render/CameraOrbit.h"
 #include "render/FrameRender.h"
@@ -175,6 +179,20 @@ static const int SPECTATOR_Y = 1750;
 
 #ifdef PIRATES_MODERN
 int g_danceAudioOffsetMs;
+int g_danceLeniency = DANCE_LENIENCY_OFF;
+
+// Remarks (/R1:Dance): each step key with its time in the step's animation, and each step as it is judged.
+static const char* s_danceRemarksGroup = "Dance";
+static const char* s_danceRemarksGroupId = RegisterRemarkGroup(s_danceRemarksGroup);
+
+static bool OutputDanceRemarksF(int level, const char* format, ...) {
+    if (!g_bOutputRemarks || (level != RL_Always && g_remarkLevels == 0)) {
+        return false;
+    }
+    va_list args;
+    va_start(args, format);
+    return OutputRemarksVF(s_danceRemarksGroup, level, format, args);
+}
 
 // The dance's logic on the frame's time (render/FramePacing.h). The camera, the zoom and the keypad's blink were
 // stepped once a frame, at most a frame each 10 ms (the loop's wait): their nominal tick, so they move as the original
@@ -541,6 +559,13 @@ int Dance(int beauty, BOOL bNotTrainer, int cityIndex)
     // is heard by the mixing latency (about 95 ms in 6.6) and the output's own; the steps and their windows sat that
     // early against the music.
     int heardOffsetMs = IsFixEnabled(FIX_DanceHeardBeat) ? GetDigitalOutputLatencyMs() + g_danceAudioOffsetMs : 0;
+    // Taken once: a change on the pause menu's options page waits for the next dance.
+    int leniency = g_danceLeniency < DANCE_LENIENCY_OFF   ? DANCE_LENIENCY_OFF
+                   : g_danceLeniency > DANCE_LENIENCY_MAX ? DANCE_LENIENCY_MAX
+                                                          : g_danceLeniency;
+    int bar = 0;  // for the remarks
+    OutputDanceRemarksF(RL_Info, "start: %d beats a bar, difficulty %d, leniency %d, heard offset %d ms",
+                        s_danceBeatsPerBar, g_difficulty, leniency, heardOffsetMs);
 #endif
 #ifdef PIRATES_LINUX
     SdlSetCursor(prevCursor);
@@ -882,11 +907,32 @@ int Dance(int beauty, BOOL bNotTrainer, int cityIndex)
             }
             if (i == 0) {
                 // The player's step is judged a beat into it.
+#ifdef PIRATES_MODERN
+                // Leniency (dance/Dance.h): a quarter of a beat later a level. Still ahead of the bar's third beat,
+                // where the key is cleared for the next step.
+                int judgeMs = stepMs / s_danceBeatsPerBar;
+                if (leniency != DANCE_LENIENCY_OFF) {
+                    judgeMs = judgeMs * (4 + leniency) / 4;
+                }
+                if (!(dancer.flags & DF_JUDGED) && dancer.timeMs >= judgeMs) {
+#else
                 if (!(dancer.flags & DF_JUDGED) && dancer.timeMs >= stepMs / s_danceBeatsPerBar) {
+#endif
 #ifdef PIRATES_MODERN
                     // Cheat (cheats/CheatCommands.h): the step is made for the player.
                     if (g_bCheatDanceAuto) {
                         dancer.pressed = dancer.step;
+                    }
+                    if (danceState & DANCE_STEPS_STARTED) {
+                        bar++;
+                        OutputDanceRemarksF(
+                            RL_Info, "judge: bar %d at %d of %d ms (judged from %d), step %d, key %d: %s, score %d",
+                            bar, (int)dancer.timeMs, stepMs, judgeMs, dancer.step, dancer.pressed,
+                            dancer.step == STEP_NONE          ? "rest"
+                            : dancer.pressed != dancer.step   ? "MISSED"
+                            : (dancer.flags & DF_FLOURISH)    ? "FLOURISH"
+                                                              : "STEP",
+                            score);
                     }
 #endif
                     if (dancer.pressed == dancer.step || dancer.step == STEP_NONE) {
@@ -899,6 +945,10 @@ int Dance(int beauty, BOOL bNotTrainer, int cityIndex)
                         dancer.pressed = dancer.step;
                     } else {
                         PlayDaughterMissSound(score, beauty);
+#ifdef PIRATES_MODERN
+                        // The pad: a stumble.
+                        PulseGamepadRumble(0.5f, 200);
+#endif
                         dancer.flags |= DF_MISSED | DF_MISSED_PATTERN;
                         int share = 4 - g_difficulty;
                         if (share < 2) {
@@ -1418,15 +1468,34 @@ int Dance(int beauty, BOOL bNotTrainer, int cityIndex)
                 // Gameplay fix (FIX_DanceSymmetricFlourish): the window before the downbeat is as wide as the one after
                 // it; the original's was 100 animation ms narrower (11 to 15 ms of music at Swashbuckler, less than one
                 // of the original music clock's steps).
+                int earlyWindow = (10 - g_difficulty) * 20;
                 int lateWindow = (IsFixEnabled(FIX_DanceSymmetricFlourish) ? 10 - g_difficulty : 5 - g_difficulty) * 20;
+                // Leniency (dance/Dance.h): both windows half as wide again a level, a beat at most: the window after
+                // the downbeat ends before the step is judged, the one before it starts after the key was cleared.
+                if (leniency != DANCE_LENIENCY_OFF) {
+                    int beatPartMs = stepMs / s_danceBeatsPerBar;
+                    earlyWindow = earlyWindow * (2 + leniency) / 2;
+                    if (earlyWindow > beatPartMs) {
+                        earlyWindow = beatPartMs;
+                    }
+                    lateWindow = lateWindow * (2 + leniency) / 2;
+                    if (lateWindow > beatPartMs) {
+                        lateWindow = beatPartMs;
+                    }
+                }
                 bool late = s_dancers[0].timeMs > stepMs - lateWindow;
                 int flourishStep =
                     late && IsFixEnabled(FIX_DanceLateFlourish) ? s_dancers[0].nextStep : s_dancers[0].step;
                 // Cheat (cheats/CheatCommands.h): every right key is on the beat.
-                if ((g_bCheatDancePerfect || s_dancers[0].timeMs < (10 - g_difficulty) * 20 || late) &&
+                if ((g_bCheatDancePerfect || s_dancers[0].timeMs < earlyWindow || late) &&
                     presses < 2 && s_dancers[0].pressed == flourishStep) {
                     s_bDanceFlourishPending = 1;
                 }
+                OutputDanceRemarksF(
+                    RL_Info, "key: step %d at %d of %d ms (music %d ms, beat %d), wanted %d, flourish windows < %d and "
+                             "> %d: %s",
+                    s_dancers[0].pressed, (int)s_dancers[0].timeMs, stepMs, (int)musicMs, beat, flourishStep,
+                    earlyWindow, stepMs - lateWindow, s_bDanceFlourishPending ? "flourish" : "no flourish");
 #else
                 if ((s_dancers[0].timeMs < (10 - g_difficulty) * 20 ||
                      s_dancers[0].timeMs > stepMs - (5 - g_difficulty) * 20) &&

@@ -25,6 +25,10 @@ static std::deque<MSG> s_queue;
 
 static SHORT (*s_keyHook)(int virtualKey);
 
+bool g_bSteamKeyboard = true;
+// SdlBeginTextEntry calls not yet ended.
+static int s_textEntryDepth;
+
 static void Post(UINT message, WPARAM wParam, LPARAM lParam) {
     MSG msg = {};
     msg.hwnd = (HWND)s_window;
@@ -300,6 +304,36 @@ static void PostSize() {
     Post(WM_SIZE, kind, MAKELPARAM(width, height));
 }
 
+// The printable character a key press types (0: none) while SDL's text input is off (SdlHost.h, "Typed text"): the
+// key's in the keyboard's layout with the modifiers held, as far as one key gives one Latin-1 character. The number
+// pad's digits with Num Lock on only, as text input gives them and as Windows does.
+static WPARAM TypedCharacter(const SDL_KeyboardEvent* key) {
+    if ((key->mod & (SDL_KMOD_CTRL | SDL_KMOD_ALT | SDL_KMOD_GUI)) != 0) {
+        return 0;
+    }
+    switch (key->scancode) {
+    case SDL_SCANCODE_KP_DIVIDE: return '/';
+    case SDL_SCANCODE_KP_MULTIPLY: return '*';
+    case SDL_SCANCODE_KP_MINUS: return '-';
+    case SDL_SCANCODE_KP_PLUS: return '+';
+    case SDL_SCANCODE_KP_ENTER: return 0;
+    default:
+        break;
+    }
+    if (key->scancode >= SDL_SCANCODE_KP_1 && key->scancode <= SDL_SCANCODE_KP_PERIOD) {
+        if ((key->mod & SDL_KMOD_NUM) == 0) {
+            return 0;
+        }
+        return key->scancode == SDL_SCANCODE_KP_PERIOD ? '.'
+               : key->scancode == SDL_SCANCODE_KP_0 ? '0' : '1' + (key->scancode - SDL_SCANCODE_KP_1);
+    }
+    SDL_Keycode code = SDL_GetKeyFromScancode(key->scancode, key->mod, false);
+    if (code >= 32 && code < 256 && code != SDLK_DELETE) {
+        return (WPARAM)code;
+    }
+    return 0;
+}
+
 // Turns one SDL event into the game's messages (none, one or two), at the end of the queue.
 static void Translate(const SDL_Event* event) {
     switch (event->type) {
@@ -358,6 +392,9 @@ static void Translate(const SDL_Event* event) {
                     character = key->vk - 'A' + 1;
                 }
                 break;
+            }
+            if (character == 0 && !control && !SDL_TextInputActive(s_window)) {
+                character = TypedCharacter(&event->key);
             }
             if (character != 0) {
                 Post(WM_CHAR, character, lParam);
@@ -570,8 +607,9 @@ HWND SdlCreateWindow(const char* title, const RECT* frame, bool bordered, bool r
     }
     s_bBordered = bordered;
     s_bFullscreenDesktop = false;
-    // Typed characters come as text events (WM_CHAR).
-    SDL_StartTextInput(s_window);
+    // SDL's text input starts with a text entry (SdlBeginTextEntry), not here: started here it would stay on for the
+    // whole game, and where SDL asks for an on-screen keyboard (Steam's) that would come up with the window.
+    s_textEntryDepth = 0;
     SdlPlaceWindow(frame->left, frame->top, frame->right - frame->left, frame->bottom - frame->top, true, true);
     if (!hidden) {
         SDL_ShowWindow(s_window);
@@ -579,9 +617,62 @@ HWND SdlCreateWindow(const char* title, const RECT* frame, bool bordered, bool r
     return (HWND)s_window;
 }
 
+void SdlBeginTextEntry(const RECT* area) {
+    if (s_window == NULL) {
+        return;
+    }
+    if (area != NULL) {
+        // Client pixels -> window coordinates (points).
+        int width = 0, height = 0, pixelWidth = 0, pixelHeight = 0;
+        SDL_GetWindowSize(s_window, &width, &height);
+        SDL_GetWindowSizeInPixels(s_window, &pixelWidth, &pixelHeight);
+        SDL_Rect rect = {(int)area->left, (int)area->top, (int)(area->right - area->left),
+                         (int)(area->bottom - area->top)};
+        if (pixelWidth > 0 && pixelHeight > 0) {
+            rect.x = rect.x * width / pixelWidth;
+            rect.y = rect.y * height / pixelHeight;
+            rect.w = rect.w * width / pixelWidth;
+            rect.h = rect.h * height / pixelHeight;
+        }
+        SDL_SetTextInputArea(s_window, &rect, rect.w);
+    }
+    if (s_textEntryDepth++ != 0) {
+        return;
+    }
+    // Read by SDL at each SDL_StartTextInput (and SDL_StopTextInput), ahead of Steam's own hint.
+    if (g_bSteamKeyboard) {
+        SDL_ResetHint(SDL_HINT_ENABLE_SCREEN_KEYBOARD);
+    } else {
+        SDL_SetHint(SDL_HINT_ENABLE_SCREEN_KEYBOARD, "0");
+    }
+    SDL_StartTextInput(s_window);
+    char text[128];
+    snprintf(text, sizeof(text), "text entry: on (text input %d, on-screen keyboard: support %d, shown %d)\n",
+             SDL_TextInputActive(s_window), SDL_HasScreenKeyboardSupport(), SDL_ScreenKeyboardShown(s_window));
+    OutputDebugStringA(text);
+}
+
+void SdlEndTextEntry() {
+    if (s_textEntryDepth == 0 || --s_textEntryDepth != 0 || s_window == NULL) {
+        return;
+    }
+    SDL_StopTextInput(s_window);
+    char text[128];
+    snprintf(text, sizeof(text), "text entry: off (text input %d)\n", SDL_TextInputActive(s_window));
+    OutputDebugStringA(text);
+}
+
+bool SdlTextEntryActive() {
+    return s_window != NULL && SDL_TextInputActive(s_window);
+}
+
 void SdlDestroyWindow() {
     if (s_window == NULL) {
         return;
+    }
+    if (s_textEntryDepth != 0) {
+        s_textEntryDepth = 0;
+        SDL_StopTextInput(s_window);
     }
     // The game gives up its window before it releases Direct3D, and DXVK's swap chain still needs the window's
     // connection to the display then.

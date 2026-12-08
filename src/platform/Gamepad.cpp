@@ -17,6 +17,7 @@
 #include "render/SceneModel.h"
 #include "render/SceneModelSetup.h"
 #ifdef PIRATES_MODERN
+#include <SDL3/SDL_atomic.h>
 #include <SDL3/SDL_events.h>
 #include <SDL3/SDL_gamepad.h>
 #include <SDL3/SDL_hints.h>
@@ -24,6 +25,7 @@
 #include <SDL3/SDL_joystick.h>
 #include <stdio.h>
 
+#include "core/FileStream.h"
 #include "core/TextWrap.h"
 #include "menu/PauseMenu.h"
 #include "platform/Application.h"
@@ -112,7 +114,12 @@ char g_bGamepadReconnectActive;
 static const char* s_gamepadRemarksGroup = "GamePad";
 // Registered when the program starts, as the original's static initialiser does (the id is not used).
 static const char* s_gamepadRemarksGroupId = RegisterRemarkGroup(s_gamepadRemarksGroup);
+#ifdef PIRATES_MODERN
+// The modern build starts with the radial shape's dead zone (platform/Gamepad.h's g_gamepadDeadZoneShape).
+static float s_gamepadThumbDeadZone = GAMEPAD_DEAD_ZONE_RADIAL_DEFAULT;
+#else
 static float s_gamepadThumbDeadZone = 0.375f;
+#endif
 static MMRESULT s_gamepadJoystickStatus = JOYERR_UNPLUGGED;
 static GamepadPort s_gamepadPorts[GAMEPAD_PORT_COUNT];
 static int s_openGamepadCount;
@@ -124,6 +131,9 @@ static bool s_bGamepadReconnectScreenEnabled;
 bool g_bGamepadEnabled = true;
 bool g_bGamepadVibration = true;
 int g_duelChordMs = DUEL_CHORD_MS_DEFAULT;
+int g_gamepadDeadZoneShape = GAMEPAD_DEAD_ZONE_RADIAL;
+int g_gamepadRumbleStrength = GAMEPAD_RUMBLE_STRENGTH_MAX;
+int g_gamepadNintendoLayout = 0;
 
 float GetGamepadDeadZone() {
     return s_gamepadThumbDeadZone;
@@ -139,9 +149,11 @@ static bool s_bSdlStarted;
 static SDL_Gamepad* s_sdlGamepads[GAMEPAD_PORT_COUNT];
 // Ports opened outside GetGamepadChanges (when the pads start), reported as insertions by its next call.
 static DWORD s_pendingInsertions;
-// The device used last (IsLastInputGamepad) and, for a pad, its port (-1: none yet).
+// The device whose button was used last (IsLastButtonInputGamepad) and, for a pad, its port (-1: none yet); and the
+// mouse moved since the pad's last press, which gives it the pointer and the selection (IsLastInputGamepad).
 static bool s_bLastInputFromPad;
 static int s_lastInputPort = -1;
+static bool s_bMousePointerInUse;
 // The mouse's last position that counted as input: a WM_MOUSEMOVE nearer than s_mouseInputDistance to it does not.
 static int s_lastMouseInputX = -1;
 static int s_lastMouseInputY = -1;
@@ -167,6 +179,23 @@ static const Uint32 s_gamepadRumbleMs = 250;
 // /headlesstest: the script's pad (platform/HeadlessScript.h), an SDL virtual pad and the only pad read; 0 when it
 // is not attached.
 static SDL_JoystickID s_headlessPadId;
+// The buttons that went down and up since each port's last read, from SDL's events (WatchGamepadButtonEvents), as
+// SDL_GamepadButton bits: a button pressed and let go between two reads would not be seen in the pad's state.
+static SDL_AtomicInt s_gamepadDownEdges[GAMEPAD_PORT_COUNT];
+static SDL_AtomicInt s_gamepadUpEdges[GAMEPAD_PORT_COUNT];
+// Per port, as SDL_GamepadButton bits: the buttons as the last read gave them out, as the pad had them then, and the
+// ones with a whole press still to give out (ReadGamepadButtons).
+static unsigned int s_gamepadButtonsReported[GAMEPAD_PORT_COUNT];
+static unsigned int s_gamepadButtonsActual[GAMEPAD_PORT_COUNT];
+static unsigned int s_gamepadButtonsOwed[GAMEPAD_PORT_COUNT];
+// The sticks for the analog reads (GetGamepadAnalogThumb), by port and eGamepadThumbAxis.
+static float s_gamepadAnalogThumbs[GAMEPAD_PORT_COUNT][GAMEPAD_THUMB_AXIS_COUNT];
+// The extra buttons (eGamepadExtraButton): held on each port, and when each last went down on any (g_gamepadTimeMs).
+static unsigned char s_gamepadExtraHeld[GAMEPAD_PORT_COUNT];
+static unsigned int s_gamepadExtraPressTimeMs[GAMEPAD_EXTRA_BUTTON_COUNT];
+// A mapping database the player may put beside the game's files or in the saves folder (SDL's
+// gamecontrollerdb.txt format), for a pad SDL does not know. None ships.
+static const char* const s_gamepadMappingFile = "gamecontrollerdb.txt";
 #endif
 
 static bool OutputGamepadRemarksF(int level, const char* format, ...) {
@@ -228,6 +257,13 @@ static int OpenSdlGamepad(SDL_JoystickID id) {
             return -1;
         }
         s_sdlGamepads[port] = gamepad;
+        SDL_SetAtomicInt(&s_gamepadDownEdges[port], 0);
+        SDL_SetAtomicInt(&s_gamepadUpEdges[port], 0);
+        s_gamepadButtonsReported[port] = 0;
+        s_gamepadButtonsActual[port] = 0;
+        s_gamepadButtonsOwed[port] = 0;
+        // Every pad is player 1's (D11): the pad's player light shows 1, not the order it was plugged in.
+        SDL_SetGamepadPlayerIndex(gamepad, 0);
         OutputGamepadRemarksF(1, "GamePad[%d]: %s (type %d)", port, SDL_GetGamepadName(gamepad),
                               (int)SDL_GetGamepadType(gamepad));
         LogHeadlessPad("%d in: %s (type %d)", port, SDL_GetGamepadName(gamepad), (int)SDL_GetGamepadType(gamepad));
@@ -272,7 +308,8 @@ static int s_headlessPadFamily;
 // The script's pad: a virtual SDL gamepad with the standard buttons and axes, in SDL's order, with the USB ids of a
 // pad of the family (SDL tells the family from them).
 static void AttachHeadlessPad(int family) {
-    static const Uint16 s_headlessPadIds[][2] = {{0x045e, 0x0b12}, {0x054c, 0x0ce6}, {0x057e, 0x2009}};
+    static const Uint16 s_headlessPadIds[][2] = {{0x045e, 0x0b12}, {0x054c, 0x0ce6}, {0x057e, 0x2009},
+                                                 {0x28de, 0x1205}, {0x28de, 0x11ff}};
     SDL_VirtualJoystickDesc desc;
     SDL_INIT_INTERFACE(&desc);
     desc.type = SDL_JOYSTICK_TYPE_GAMEPAD;
@@ -281,7 +318,7 @@ static void AttachHeadlessPad(int family) {
     desc.button_mask = (1u << HEADLESS_PAD_BUTTONS) - 1;
     desc.axis_mask = (1u << SDL_GAMEPAD_AXIS_COUNT) - 1;
     desc.name = "Headless test pad";
-    if (family < 0 || family > HEADLESS_PAD_FAMILY_Nintendo) {
+    if (family < 0 || family > HEADLESS_PAD_FAMILY_SteamVirtual) {
         family = HEADLESS_PAD_FAMILY_Xbox;
     }
     desc.vendor_id = s_headlessPadIds[family][0];
@@ -314,11 +351,62 @@ static void SyncHeadlessPad() {
         return;
     }
     SDL_Joystick* joystick = SDL_GetGamepadJoystick(s_sdlGamepads[port]);
+    // A press the script began and ended since the last call: down for one update of SDL's, so that its events come
+    // as a real pad's quick tap does; the loop below lets it go.
+    static unsigned int s_headlessButtonsSynced;
+    unsigned int taps = state.tapped & ~state.buttons & ~s_headlessButtonsSynced;
+    if (taps != 0) {
+        for (int button = 0; button < HEADLESS_PAD_BUTTONS; ++button) {
+            if (taps >> button & 1) {
+                SDL_SetJoystickVirtualButton(joystick, button, true);
+            }
+        }
+        SDL_UpdateJoysticks();
+        LogHeadlessPad("%d tap %x", port, taps);
+    }
+    s_headlessButtonsSynced = state.buttons;
     for (int button = 0; button < HEADLESS_PAD_BUTTONS; ++button) {
         SDL_SetJoystickVirtualButton(joystick, button, (state.buttons >> button & 1) != 0);
     }
     for (int axis = 0; axis < SDL_GAMEPAD_AXIS_COUNT; ++axis) {
         SDL_SetJoystickVirtualAxis(joystick, axis, state.axes[axis]);
+    }
+}
+
+// SDL's event watch: notes each pad button going down or up as its event is queued, whoever takes the event from
+// the queue afterwards (on Linux the window's pump does, platform/SdlHost.cpp). SDL may call it from another thread.
+static bool SDLCALL WatchGamepadButtonEvents(void*, SDL_Event* event) {
+    if (event->type != SDL_EVENT_GAMEPAD_BUTTON_DOWN && event->type != SDL_EVENT_GAMEPAD_BUTTON_UP) {
+        return true;
+    }
+    int port = FindSdlGamepadPort(event->gbutton.which);
+    if (port < 0 || event->gbutton.button >= 32) {
+        return true;
+    }
+    SDL_AtomicInt* edges = event->gbutton.down ? &s_gamepadDownEdges[port] : &s_gamepadUpEdges[port];
+    int bit = 1 << event->gbutton.button;
+    int old;
+    do {
+        old = SDL_GetAtomicInt(edges);
+    } while (!SDL_CompareAndSwapAtomicInt(edges, old, old | bit));
+    return true;
+}
+
+// The player's mapping databases, if any: beside the game's files, then the saves folder's (which wins).
+static void LoadGamepadMappings() {
+    String userFile = GetUserGameDirectory() + s_gamepadMappingFile;
+    const char* const files[] = {s_gamepadMappingFile, userFile.m_chars};
+    for (const char* file : files) {
+        if (!DoesPathExist(file)) {
+            continue;
+        }
+        int added = SDL_AddGamepadMappingsFromFile(file);
+        if (added < 0) {
+            OutputGamepadRemarksF(1, "GamePad mappings: %s: %s", file, SDL_GetError());
+        } else {
+            OutputGamepadRemarksF(1, "GamePad mappings: %s: %d added", file, added);
+        }
+        LogHeadlessPad("mappings %s: %d", file, added);
     }
 }
 
@@ -333,6 +421,8 @@ static void StartGamepadBackend() {
         return;
     }
     s_bSdlStarted = true;
+    LoadGamepadMappings();
+    SDL_AddEventWatch(WatchGamepadButtonEvents, NULL);
     if (g_bHeadlessTest) {
         HeadlessPadState state;
         GetHeadlessPad(&state);
@@ -360,6 +450,7 @@ static void StopGamepadBackend() {
     s_bDisconnectPending = false;
     if (s_bSdlStarted) {
         s_headlessPadId = 0;
+        SDL_RemoveEventWatch(WatchGamepadButtonEvents, NULL);
 #ifdef PIRATES_LINUX
         // SDL also has the window here, which Direct3D (DXVK) still draws into: only the controllers stop.
         SDL_QuitSubSystem(SDL_INIT_GAMEPAD);
@@ -508,6 +599,8 @@ void UpdateGamepadChannels() {
             for (int channel = 0; channel < GAMEPAD_CHANNEL_COUNT; ++channel) {
                 SetGamepadChannelState(gamepadIndex, channel, 0.0f);
             }
+            memset(s_gamepadAnalogThumbs[port], 0, sizeof(s_gamepadAnalogThumbs[port]));
+            s_gamepadExtraHeld[port] = 0;
 #endif
             continue;
         }
@@ -520,6 +613,51 @@ void UpdateGamepadChannels() {
             SetGamepadChannelState(gamepadIndex, GAMEPAD_CHANNEL_ANALOG + i,
                                    gamepad.analogButtons[i] * (1.0f / 255.0f));
         }
+#ifdef PIRATES_MODERN
+        // The channels are the sticks' digital reads and keep the per-axis dead zone; the analog reads take the
+        // shape's (platform/Gamepad.h).
+        float digitalDeadZone =
+            g_gamepadDeadZoneShape == GAMEPAD_DEAD_ZONE_RADIAL ? GAMEPAD_DIGITAL_DEAD_ZONE : s_gamepadThumbDeadZone;
+        for (int i = 0; i < GAMEPAD_THUMB_AXIS_COUNT; ++i) {
+            float value = gamepad.thumbs[i] * (1.0f / 32767.0f);
+            if (fabs((double)value) > digitalDeadZone) {
+                value = (value > 0.0f ? value - digitalDeadZone : value + digitalDeadZone) / (1.0f - digitalDeadZone);
+            } else {
+                value = 0.0f;
+            }
+            SetGamepadChannelState(gamepadIndex, GAMEPAD_CHANNEL_THUMBS + i, value);
+        }
+        bool analogWasOn[GAMEPAD_THUMB_AXIS_COUNT];
+        for (int i = 0; i < GAMEPAD_THUMB_AXIS_COUNT; ++i) {
+            analogWasOn[i] = s_gamepadAnalogThumbs[port][i] != 0.0f;
+        }
+        for (int stick = 0; stick < GAMEPAD_THUMB_AXIS_COUNT; stick += 2) {
+            float* analog = &s_gamepadAnalogThumbs[port][stick];
+            if (g_gamepadDeadZoneShape != GAMEPAD_DEAD_ZONE_RADIAL) {
+                analog[0] = g_gamepads.pads[gamepadIndex].channels[GAMEPAD_CHANNEL_THUMBS + stick].value;
+                analog[1] = g_gamepads.pads[gamepadIndex].channels[GAMEPAD_CHANNEL_THUMBS + stick + 1].value;
+                continue;
+            }
+            float x = gamepad.thumbs[stick] * (1.0f / 32767.0f);
+            float y = gamepad.thumbs[stick + 1] * (1.0f / 32767.0f);
+            float length = (float)sqrt((double)(x * x + y * y));
+            if (length <= s_gamepadThumbDeadZone) {
+                analog[0] = 0.0f;
+                analog[1] = 0.0f;
+                continue;
+            }
+            // The corners of a square gate go past 1: the stick's direction is kept and its length ends at 1.
+            float scaled = (length - s_gamepadThumbDeadZone) / (1.0f - s_gamepadThumbDeadZone);
+            float scale = (scaled > 1.0f ? 1.0f : scaled) / length;
+            analog[0] = x * scale;
+            analog[1] = y * scale;
+        }
+        for (int i = 0; i < GAMEPAD_THUMB_AXIS_COUNT; ++i) {
+            if (!analogWasOn[i] && s_gamepadAnalogThumbs[port][i] != 0.0f) {
+                LogHeadlessPad("%d analog thumb %d on (%.2f)", port, i, s_gamepadAnalogThumbs[port][i]);
+            }
+        }
+#else
         for (int i = 0; i < GAMEPAD_THUMB_AXIS_COUNT; ++i) {
             float value = gamepad.thumbs[i] * (1.0f / 32767.0f);
             if (fabs((double)value) > s_gamepadThumbDeadZone) {
@@ -534,6 +672,7 @@ void UpdateGamepadChannels() {
             }
             SetGamepadChannelState(gamepadIndex, GAMEPAD_CHANNEL_THUMBS + i, value);
         }
+#endif
 #ifdef PIRATES_MODERN
         // A channel that went on just now makes this pad the device in use.
         const GamepadInput& channels = g_gamepads.pads[gamepadIndex];
@@ -548,8 +687,11 @@ void UpdateGamepadChannels() {
         if (pressed) {
             if (!s_bLastInputFromPad || s_lastInputPort != port) {
                 LogHeadlessPad("%d is the device in use", port);
+            } else if (s_bMousePointerInUse) {
+                LogHeadlessPad("%d has the selection again", port);
             }
             s_bLastInputFromPad = true;
+            s_bMousePointerInUse = false;
             s_lastInputPort = port;
         }
 #endif
@@ -752,9 +894,17 @@ bool SetGamepadRumble(int port, float left, float right) {
 #ifdef PIRATES_MODERN
         // The left motor is the Xbox's heavy one, SDL's low frequency. Off with Vibration off and in the background.
         if (s_sdlGamepads[port] != NULL) {
-            bool on = g_bGamepadVibration && g_app.m_bActive;
-            SDL_RumbleGamepad(s_sdlGamepads[port], on ? pad.feedback.rumble.leftMotorSpeed : 0,
-                              on ? pad.feedback.rumble.rightMotorSpeed : 0, s_gamepadRumbleMs);
+            int strength = g_gamepadRumbleStrength < 0                             ? 0
+                           : g_gamepadRumbleStrength > GAMEPAD_RUMBLE_STRENGTH_MAX ? GAMEPAD_RUMBLE_STRENGTH_MAX
+                                                                                   : g_gamepadRumbleStrength;
+            if (!g_bGamepadVibration || !g_app.m_bActive) {
+                strength = 0;
+            }
+            SDL_RumbleGamepad(
+                s_sdlGamepads[port],
+                (Uint16)(pad.feedback.rumble.leftMotorSpeed * strength / GAMEPAD_RUMBLE_STRENGTH_MAX),
+                (Uint16)(pad.feedback.rumble.rightMotorSpeed * strength / GAMEPAD_RUMBLE_STRENGTH_MAX),
+                s_gamepadRumbleMs);
         }
 #endif
     }
@@ -763,6 +913,10 @@ bool SetGamepadRumble(int port, float left, float right) {
 
 #ifdef PIRATES_MODERN
 bool IsLastInputGamepad() {
+    return s_bLastInputFromPad && !s_bMousePointerInUse;
+}
+
+bool IsLastButtonInputGamepad() {
     return s_bLastInputFromPad;
 }
 
@@ -771,6 +925,7 @@ void NoteKeyboardMouseInput() {
         LogHeadlessPad("the keyboard and mouse are the device in use");
     }
     s_bLastInputFromPad = false;
+    s_bMousePointerInUse = false;
 }
 
 void NoteMouseMoveInput(int x, int y) {
@@ -779,10 +934,52 @@ void NoteMouseMoveInput(int x, int y) {
     }
     s_lastMouseInputX = x;
     s_lastMouseInputY = y;
-    NoteKeyboardMouseInput();
+    if (s_bLastInputFromPad && !s_bMousePointerInUse) {
+        LogHeadlessPad("the mouse has the pointer; the prompts stay the pad's");
+        s_bMousePointerInUse = true;
+    }
 }
 
-int GetActiveGamepadFamily() {
+float GetGamepadAnalogThumb(int pad, int channel) {
+    int axis = channel - GAMEPAD_CHANNEL_THUMBS;
+    if (axis < 0 || axis >= GAMEPAD_THUMB_AXIS_COUNT || pad < 0 || pad > GAMEPAD_PORT_COUNT) {
+        return 0.0f;
+    }
+    // An input log played back sets the channels only.
+    if (g_inputLoggingMode == ILM_LoadInput) {
+        return g_gamepads.pads[pad].channels[channel].value;
+    }
+    if (pad != 0) {
+        return s_gamepadAnalogThumbs[pad - 1][axis];
+    }
+    float sum = 0.0f;
+    for (int port = 0; port < GAMEPAD_PORT_COUNT; ++port) {
+        sum += s_gamepadAnalogThumbs[port][axis];
+    }
+    return sum > 1.0f ? 1.0f : sum < -1.0f ? -1.0f : sum;
+}
+
+bool WasGamepadExtraPressed(int button) {
+    return button >= 0 && button < GAMEPAD_EXTRA_BUTTON_COUNT && s_gamepadExtraPressTimeMs[button] > g_gamepadPrevTimeMs;
+}
+
+// The pad in the port is of the Nintendo family and the face buttons are read by their labels.
+static bool IsSdlGamepadReadByLabel(SDL_Gamepad* gamepad) {
+    if (g_gamepadNintendoLayout == 0) {
+        return false;
+    }
+    switch (SDL_GetGamepadType(gamepad)) {
+    case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_PRO:
+    case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_LEFT:
+    case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_RIGHT:
+    case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_PAIR:
+        return true;
+    default:
+        return false;
+    }
+}
+
+static int GetGlyphGamepadPort() {
     int port = s_lastInputPort;
     if (port < 0 || s_sdlGamepads[port] == NULL) {
         port = -1;
@@ -792,14 +989,39 @@ int GetActiveGamepadFamily() {
             }
         }
     }
-    if (port < 0) {
-        return PAD_FAMILY_Xbox;
+    return port;
+}
+
+bool IsGamepadReadByLabel() {
+    int port = GetGlyphGamepadPort();
+    return port >= 0 && IsSdlGamepadReadByLabel(s_sdlGamepads[port]);
+}
+
+// The pad's family, for its glyphs (docs/features/gamepad.md D54). A Steam pad is told three ways, the first that
+// holds: SDL says so (the Deck's controls or a Steam Controller read directly, or through Steam Input when Steam's
+// SteamVirtualGamepadInfo file gives the real pad's type); the USB ids are the Deck's own controls (the same file
+// gives them, whatever it calls the type); or the game runs on a Deck (Steam sets SteamDeck=1 for what it starts
+// there) and the pad is Steam Input's virtual one or the Xbox 360 pad that one passes for, which on a Deck is its own
+// controls far more often than a real 360 pad. Any other type Steam's file names (a DualSense in a docked Deck) keeps
+// its own family.
+static int GetSdlGamepadFamily(SDL_Gamepad* gamepad) {
+    const Uint16 valveVendor = 0x28de;
+    const Uint16 steamDeckProduct = 0x1205;
+    const Uint16 steamVirtualGamepadProduct = 0x11ff;
+    SDL_GamepadType type = SDL_GetGamepadType(gamepad);
+    Uint16 vendor = SDL_GetGamepadVendor(gamepad);
+    Uint16 product = SDL_GetGamepadProduct(gamepad);
+    if (type == SDL_GAMEPAD_TYPE_STEAM || (vendor == valveVendor && product == steamDeckProduct)) {
+        return PAD_FAMILY_Steam;
     }
-    switch (SDL_GetGamepadType(s_sdlGamepads[port])) {
+    const char* steamDeck = getenv("SteamDeck");
+    if (steamDeck != NULL && strcmp(steamDeck, "1") == 0
+        && ((vendor == valveVendor && product == steamVirtualGamepadProduct) || type == SDL_GAMEPAD_TYPE_XBOX360)) {
+        return PAD_FAMILY_Steam;
+    }
+    switch (type) {
     case SDL_GAMEPAD_TYPE_XBOX360:
     case SDL_GAMEPAD_TYPE_XBOXONE:
-    // The Steam Controller and Deck are labelled A, B, X and Y as an Xbox pad is.
-    case SDL_GAMEPAD_TYPE_STEAM:
         return PAD_FAMILY_Xbox;
     case SDL_GAMEPAD_TYPE_PS3:
     case SDL_GAMEPAD_TYPE_PS4:
@@ -814,6 +1036,38 @@ int GetActiveGamepadFamily() {
     default:
         return PAD_FAMILY_Generic;
     }
+}
+
+int GetActiveGamepadFamily() {
+    int port = GetGlyphGamepadPort();
+    if (port < 0) {
+        return PAD_FAMILY_Xbox;
+    }
+    int family = GetSdlGamepadFamily(s_sdlGamepads[port]);
+    // Said once for each pad that comes to be the one whose glyphs show, so the family can be checked on the device:
+    // in the GamePad remarks, else in the debugger output (which PIRATES64_DEBUG=1 shows on Linux).
+    static SDL_JoystickID s_familyRemarkedPad[GAMEPAD_PORT_COUNT];
+    SDL_JoystickID id = SDL_GetGamepadID(s_sdlGamepads[port]);
+    if (s_familyRemarkedPad[port] != id) {
+        s_familyRemarkedPad[port] = id;
+        static const char* const s_familyNames[] = {"Xbox", "PlayStation", "Nintendo", "generic", "Steam"};
+        const char* steamDeck = getenv("SteamDeck");
+        SDL_Gamepad* gamepad = s_sdlGamepads[port];
+        char text[256];
+        _snprintf(text, sizeof(text) - 1,
+                  "GamePad[%d] glyphs: %s (%s, SDL type %s, real type %s, usb %04x:%04x, SteamDeck=%s)", port, s_familyNames[family], SDL_GetGamepadName(gamepad),
+                  SDL_GetGamepadStringForType(SDL_GetGamepadType(gamepad)),
+                  SDL_GetGamepadStringForType(SDL_GetRealGamepadType(gamepad)),
+                  (unsigned int)SDL_GetGamepadVendor(gamepad), (unsigned int)SDL_GetGamepadProduct(gamepad),
+                  steamDeck != NULL ? steamDeck : "(unset)");
+        text[sizeof(text) - 1] = '\0';
+        if (!OutputGamepadRemarksF(1, "%s", text)) {
+            OutputDebugStringA(text);
+            OutputDebugStringA("\n");
+        }
+        LogHeadlessPad("%d glyphs: %s", port, s_familyNames[family]);
+    }
+    return family;
 }
 
 void RunGamepadDisconnectPause() {
@@ -879,6 +1133,37 @@ static BYTE SdlTriggerToAnalog(int value, bool& held) {
     return (BYTE)(scaled < 1 ? 1 : scaled);
 }
 
+// The pad's buttons for this read, as SDL_GamepadButton bits: as the pad has them now, with the presses and releases
+// that came and went since the last read (s_gamepadDownEdges) given their turn, so that a tap shorter than a frame is
+// down for exactly one read, and a button let go and pressed again within a frame is up for one.
+static unsigned int ReadGamepadButtons(int port, SDL_Gamepad* sdlGamepad) {
+    unsigned int actual = 0;
+    for (int button = 0; button < SDL_GAMEPAD_BUTTON_COUNT; ++button) {
+        if (SDL_GetGamepadButton(sdlGamepad, (SDL_GamepadButton)button)) {
+            actual |= 1u << button;
+        }
+    }
+    unsigned int down = (unsigned int)SDL_SetAtomicInt(&s_gamepadDownEdges[port], 0);
+    unsigned int up = (unsigned int)SDL_SetAtomicInt(&s_gamepadUpEdges[port], 0);
+    unsigned int reported = s_gamepadButtonsReported[port];
+    unsigned int wasActual = s_gamepadButtonsActual[port];
+    unsigned int owed = s_gamepadButtonsOwed[port];
+    // Up at the last read: down now, or down and up again since, or owed a press.
+    unsigned int held = ~reported & (actual | down | owed);
+    // Held at the last read and still: but let go and pressed again since, it is up for this read (the next one finds
+    // it down, a new press).
+    held |= reported & actual & ~(wasActual & up & down) & ~(~wasActual & down);
+    // Given out as down at the last read though it was up again by then (a tap), and pressed once more since: up for
+    // this read, the second press at the next (owed, if it too has ended).
+    s_gamepadButtonsOwed[port] = reported & ~wasActual & down & ~actual;
+    if (held & ~actual) {
+        LogHeadlessPad("%d short press %x", port, held & ~actual);
+    }
+    s_gamepadButtonsReported[port] = held;
+    s_gamepadButtonsActual[port] = actual;
+    return held;
+}
+
 // The pad in the port as the Xbox's record; at rest while the window is in the background.
 static bool ReadGamepadState(int port, GamepadState* state) {
     SDL_Gamepad* sdlGamepad = s_sdlGamepads[port];
@@ -886,9 +1171,13 @@ static bool ReadGamepadState(int port, GamepadState* state) {
         return false;
     }
     memset(state, 0, sizeof(*state));
+    unsigned int held = ReadGamepadButtons(port, sdlGamepad);
     if (!g_app.m_bActive) {
         s_gamepadTriggerHeld[port][0] = false;
         s_gamepadTriggerHeld[port][1] = false;
+        s_gamepadButtonsReported[port] = 0;
+        s_gamepadButtonsOwed[port] = 0;
+        s_gamepadExtraHeld[port] = 0;
         return true;
     }
     Gamepad& gamepad = state->gamepad;
@@ -903,17 +1192,19 @@ static bool ReadGamepadState(int port, GamepadState* state) {
     static const struct {
         SDL_GamepadButton button;
         int analog;
+        int analogByLabel;  // on a Nintendo pad read by label (g_gamepadNintendoLayout): its A is the right button
     } s_analogButtons[] = {
-        {SDL_GAMEPAD_BUTTON_SOUTH, GPA_A},
-        {SDL_GAMEPAD_BUTTON_EAST, GPA_B},
-        {SDL_GAMEPAD_BUTTON_WEST, GPA_X},
-        {SDL_GAMEPAD_BUTTON_NORTH, GPA_Y},
-        {SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, GPA_Black},
-        {SDL_GAMEPAD_BUTTON_LEFT_SHOULDER, GPA_White},
+        {SDL_GAMEPAD_BUTTON_SOUTH, GPA_A, GPA_B},
+        {SDL_GAMEPAD_BUTTON_EAST, GPA_B, GPA_A},
+        {SDL_GAMEPAD_BUTTON_WEST, GPA_X, GPA_Y},
+        {SDL_GAMEPAD_BUTTON_NORTH, GPA_Y, GPA_X},
+        {SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, GPA_Black, GPA_Black},
+        {SDL_GAMEPAD_BUTTON_LEFT_SHOULDER, GPA_White, GPA_White},
     };
+    bool byLabel = IsSdlGamepadReadByLabel(sdlGamepad);
     for (const auto& entry : s_analogButtons) {
-        if (SDL_GetGamepadButton(sdlGamepad, entry.button)) {
-            gamepad.analogButtons[entry.analog] = 0xff;
+        if (held >> entry.button & 1) {
+            gamepad.analogButtons[byLabel ? entry.analogByLabel : entry.analog] = 0xff;
         }
     }
     static const struct {
@@ -930,10 +1221,25 @@ static bool ReadGamepadState(int port, GamepadState* state) {
         {SDL_GAMEPAD_BUTTON_RIGHT_STICK, GPB_RightThumb},
     };
     for (const auto& entry : s_digitalButtons) {
-        if (SDL_GetGamepadButton(sdlGamepad, entry.button)) {
+        if (held >> entry.button & 1) {
             gamepad.buttons |= entry.bit;
         }
     }
+    static const SDL_GamepadButton s_extraButtons[GAMEPAD_EXTRA_BUTTON_COUNT] = {
+        SDL_GAMEPAD_BUTTON_RIGHT_PADDLE1, SDL_GAMEPAD_BUTTON_LEFT_PADDLE1, SDL_GAMEPAD_BUTTON_RIGHT_PADDLE2,
+        SDL_GAMEPAD_BUTTON_LEFT_PADDLE2,  SDL_GAMEPAD_BUTTON_MISC1,        SDL_GAMEPAD_BUTTON_TOUCHPAD,
+    };
+    unsigned char extras = 0;
+    for (int i = 0; i < GAMEPAD_EXTRA_BUTTON_COUNT; ++i) {
+        if (held >> s_extraButtons[i] & 1) {
+            extras |= 1 << i;
+            if (!(s_gamepadExtraHeld[port] >> i & 1)) {
+                s_gamepadExtraPressTimeMs[i] = g_gamepadTimeMs;
+                LogHeadlessPad("%d extra %d on", port, i);
+            }
+        }
+    }
+    s_gamepadExtraHeld[port] = extras;
     return true;
 }
 #else

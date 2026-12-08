@@ -1352,9 +1352,9 @@ static const signed char s_keypadPadButtons[][KEYPAD_KEY_COUNT][2] = {
     // KPM_OnLand: pause (d-pad left), walk, spyglass, turn, back to the ship, turn, -, -, the map (Back)
     {{PADB_DPADLEFT, -1}, {PADB_LS, -1}, {PADB_R3, -1}, {PADB_LS, -1}, {PADB_Y, -1}, {PADB_LS, -1}, {-1, -1}, {-1, -1},
      {PADB_BACK, -1}},
-    // KPM_ShipBattle: the shots are cycled (B and X), not chosen; Y swaps the sails either way
-    {{-1, -1}, {PADB_Y, -1}, {PADB_RB, -1}, {PADB_LS, -1}, {PADB_A, -1}, {PADB_LS, -1}, {-1, -1}, {PADB_Y, -1},
-     {-1, -1}},
+    // KPM_ShipBattle: the shots are cycled (B and X), not chosen; the d-pad sets the sails (Y swaps them either way)
+    {{-1, -1}, {PADB_DPADUP, -1}, {PADB_RB, -1}, {PADB_LS, -1}, {PADB_A, -1}, {PADB_LS, -1}, {-1, -1},
+     {PADB_DPADDOWN, -1}, {-1, -1}},
     // KPM_Duel: A, B and X are the columns, up or down the rows
     {{PADB_DPADUP, PADB_A}, {PADB_DPADUP, PADB_B}, {-1, -1}, {PADB_A, -1}, {PADB_B, -1}, {PADB_X, -1},
      {PADB_DPADDOWN, PADB_A}, {PADB_DPADDOWN, PADB_B}, {-1, -1}},
@@ -1363,8 +1363,11 @@ static const signed char s_keypadPadButtons[][KEYPAD_KEY_COUNT][2] = {
      {PADB_RT, -1}},
     // KPM_LandBattle: fire; a move is A with the left stick pointing (the hint above the keypad)
     {{-1, -1}, {-1, -1}, {-1, -1}, {-1, -1}, {PADB_X, -1}, {-1, -1}, {-1, -1}, {-1, -1}, {-1, -1}},
-    // KPM_LandBattleS, KPM_LandBattleTurn: held Shift and Ctrl, which the pad has not
-    {{-1, -1}, {-1, -1}, {-1, -1}, {-1, -1}, {-1, -1}, {-1, -1}, {-1, -1}, {-1, -1}, {-1, -1}},
+    // KPM_LandBattleS (Shift: LT held): each order's own button (A with the stick pointing at the key gives it too):
+    // the next unit, hold, the close view, the grid, centre, the next target, -, -, retreat
+    {{PADB_LB, -1}, {PADB_Y, -1}, {PADB_DPADUP, -1}, {PADB_DPADDOWN, -1}, {PADB_R3, -1}, {PADB_RB, -1}, {-1, -1},
+     {-1, -1}, {PADB_B, -1}},
+    // KPM_LandBattleTurn (Ctrl: RT held): every key is A with the stick pointing its way (the line beside the keypad)
     {{-1, -1}, {-1, -1}, {-1, -1}, {-1, -1}, {-1, -1}, {-1, -1}, {-1, -1}, {-1, -1}, {-1, -1}},
 };
 static_assert(sizeof(s_keypadPadButtons) / sizeof(s_keypadPadButtons[0]) == KPM_LandBattleTurn + 1,
@@ -1378,14 +1381,14 @@ static const int s_keypadPadPairStep = 85;
 // mode's scene that have no key there, and Start's pause menu last (D37's order). Text size and its gap to the keypad,
 // in units.
 static const char* const s_keypadPadHints[] = {
-    "<A> Bombard   <Y> Flagship   <B> Quests   <LB> Status   <R3> Spyglass   <LT> <RT> Zoom   <START> Menu",
-    "<B> Quests   <LB> Status   <RB> Fleet   <LT> <RT> Zoom   <START> Menu",
-    "<B> <X> Shot   <START> Menu",
+    "<A> Bombard   <Y> Flagship   <B> Quests   <LB> Status   <R3> Spyglass   <LT> <RT> Zoom   <L3> Hide   <START> Menu",
+    "<B> Quests   <LB> Status   <RB> Fleet   <LT> <RT> Zoom   <L3> Hide   <START> Menu",
+    "<B> <X> Shot   <Y> Sails   <LT> <RT> Zoom   <DPADLEFT> Pause   <L3> Hide   <START> Menu",
     "<START> Menu",
     "<START> Menu",
-    "<LS> + <A> Move   <Y> Hold   <RB> Next target   <START> Menu",
-    "<START> Menu",
-    "<START> Menu",
+    "<LS> + <A> Move   <Y> Hold   <LB> Unit   <RB> Target   <RT> Turn   <LT> More   <B> Retreat   <START> Menu",
+    "<LT> + <LS> + <A> The key's order   <RS> Scroll   <DPADLEFT> Pause   <L3> Hide   <START> Menu",
+    "<RT> + <LS> + <A> Turn the unit that way   <START> Menu",
 };
 static_assert(sizeof(s_keypadPadHints) / sizeof(s_keypadPadHints[0]) == KPM_LandBattleTurn + 1,
               "a pad hint for every keypad mode");
@@ -1463,7 +1466,7 @@ unsigned int DrawKeypad(unsigned int highlight, unsigned int expanded, unsigned 
 #ifdef PIRATES_MODERN
         // The WASD scheme draws the bound keys where the digits were, so its faces have none (the original face when
         // the release's file is missing: the labels then lie over the digits); the pad's keypad its buttons.
-        if (i == 0 && (g_controlScheme == CTRL_SCHEME_Wasd || UsePadPrompts()) && mode <= KPM_LandBattleTurn &&
+        if (i == 0 && (g_controlScheme == CTRL_SCHEME_Wasd || ShowPadPrompts()) && mode <= KPM_LandBattleTurn &&
             g_keypadFacesWasd[mode].GetRoot() != NULL) {
             DrawHudModel(&g_keypadFacesWasd[mode], faceSize / 2 + left + 1, faceSize / 2 + top - 2, 62.5f, 0.0f);
         } else
@@ -1530,7 +1533,7 @@ unsigned int DrawKeypad(unsigned int highlight, unsigned int expanded, unsigned 
         g_hudTextSize = 50;
         DrawHudText(NULL, second.m_chars, half + x, y + 23, 50, -1, HUD_ALIGN_CENTRED, -1, 0);
 #ifdef PIRATES_MODERN
-        if (UsePadPrompts()) {
+        if (ShowPadPrompts()) {
             DrawKeypadPadGlyphs(mode, i, x, y, key);
         } else if (g_controlScheme == CTRL_SCHEME_Wasd) {
             DrawKeypadKeyLabel(mode, i, x, y, key);
@@ -1552,7 +1555,7 @@ unsigned int DrawKeypad(unsigned int highlight, unsigned int expanded, unsigned 
 #endif
     }
 #ifdef PIRATES_MODERN
-    if (UsePadPrompts() && mode <= KPM_LandBattleTurn) {
+    if (ShowPadPrompts() && mode <= KPM_LandBattleTurn) {
         // Along the bottom of the screen, ending at the keypad's left side, level with its bottom row (where the
         // other screens' legend bar runs); above the keypad it hung in the middle of the view.
         g_hudTextSize = s_keypadPadHintSize;

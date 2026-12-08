@@ -146,7 +146,9 @@ public:
         float top;
         int button;
     };
-    enum { MAX_PAD_GLYPHS = 8 };
+    // The longest legends (the sailing and land battle lines beside the keypad) have nine; at eight, Start's was left
+    // out.
+    enum { MAX_PAD_GLYPHS = 16 };
     // Leaves the room of the button's glyph at x in the line being built; the x after it.
     float AddPadGlyph(int button, float x);
     PadGlyph m_padGlyphs[MAX_PAD_GLYPHS];

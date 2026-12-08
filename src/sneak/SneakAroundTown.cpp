@@ -715,7 +715,7 @@ int SneakAroundTown(int cityIndex, eNation nation, int variant, int bEscapingPri
 #endif
 #ifdef PIRATES_MODERN
         // The scene has no keypad to name the pad's buttons (sneak/SneakSupport.cpp reads the stick and triggers).
-        PadLegendScope legend("<LS> Move   <LT> <RT> Run   <START> Menu");
+        PadLegendScope legend("<LS> Move   <LT> <RT> Run   <DPADLEFT> Pause   <START> Menu");
 #endif
 
 #ifdef PIRATES_MODERN

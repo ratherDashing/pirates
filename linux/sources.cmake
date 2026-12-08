@@ -616,6 +616,7 @@ set(GAME_SOURCES
   src/ui/FFont.cpp
   src/ui/PadGlyphs.cpp
   src/ui/ControlsPage.cpp
+  src/ui/NamePicker.cpp
   src/ui/PadLegend.cpp
   src/core/PathFinder.cpp
   src/core/String.cpp

@@ -279,6 +279,263 @@ Challenge list ("Exit Challenge Settings") and the Load list's Cancel (the origi
   poll pumps the main thread's messages and dropped the WM_QUIT; GameApp::Run now ends once quitting with an empty
   queue).
 
+## Steam Deck: glyphs, layout picture, text size (2026-12-07)
+
+The owner plays the native Linux AppImage on a Steam Deck, added to Steam as a non-Steam game
+(linux/README-steamdeck.md).
+
+- D54. **A Steam family** (PAD_FAMILY_Steam: the Deck's own controls and Valve's Steam Controllers) with its own
+  glyphs, where before they drew the Xbox's coloured A/B/X/Y and LB/RB/LT/RT (the Deck is engraved L1/R1/L2/R2 and
+  its face buttons are one colour; Valve asks for glyphs that match the device). How one is told
+  (platform/Gamepad.cpp's GetSdlGamepadFamily), the first that holds:
+  1. SDL's type is SDL_GAMEPAD_TYPE_STEAM. That is what SDL 3.4 gives the Deck's controls read directly (HIDAPI,
+     usb 28de:1205, "Steam Deck"), the Steam Controllers and Hori's Steam pad, and, under Steam Input, whatever
+     pad Steam's `SteamVirtualGamepadInfo` file says is behind the virtual one with type "steam" (SDL reads the
+     file named by that environment variable and reports the real pad's name, ids and type for the virtual pad).
+  2. The USB ids are the Deck's (28de:1205), whatever the type: the same file gives the ids, and what Steam writes
+     as the Deck's type there is not something we could check off the device.
+  3. `SteamDeck=1` is in the environment (Steam sets it for everything it starts on a Deck) and the pad is Steam's
+     virtual pad with no information about what is behind it (usb 28de:11ff) or reads as an Xbox 360 pad, which is
+     what the virtual pad passes for. On a Deck that is its own controls far more often than a real 360 pad; a pad
+     Steam's file does describe (a DualSense in a docked Deck) keeps its own family by 1 and the switch below.
+  Not taken: SteamDeck=1 alone for every pad (a docked Deck with a PlayStation pad would show the Deck's). The
+  family is said once per pad, "GamePad[0] glyphs: Steam (<name>, SDL type ..., real type ..., usb ....:....,
+  SteamDeck=...)": in the GamePad remarks when they are on, else in the debugger output, which is what
+  `PIRATES64_DEBUG=1` shows on Linux (the remarks are off there unless asked for with /R). So it can be checked on
+  the device: **not proven on a Deck**. Rules 1 and 3 were run with the headless pad (D58).
+- D55. **The Deck's glyphs are our own drawings**, made by a script (tools/assets/make_deck_glyphs.py: Pillow and
+  Liberation Sans Bold), nothing of Valve's or Microsoft's: `deck_*.tga`, 128 px, in the other families' material
+  (D4: dark iron, the bevel from the upper left, cream legends, the cream halo, gold for a pressed d-pad arm and the
+  stick-click arrow) so a legend reads the same whichever pad is in. A/B/X/Y are round iron buttons with cream
+  letters; L1/R1 a bumper bar, L2/R2 a trigger; View two overlapping rectangles, Menu three lines; the sticks from
+  above (a ring and a cap, L / R), their clicks smaller under the gold arrow; the d-pad a cross. L4/L5/R4/R5 are
+  drawn too (no tag uses them yet). The script writes the PNG masters and the TGAs (D33).
+- D56. **The Controller Layout page's Deck picture is a line drawing**, by the same script (deck_controller.tga,
+  2048 x 1024, with deck_controller_anchors.json): the body, the screen, d-pad, sticks, A/B/X/Y, View and Menu, the
+  trackpads, Steam and the quick access button, the bumpers and triggers behind the top corners, and the back grips
+  dashed (they are behind). No photo: a product photo of the Deck would be Valve's, and the drawing takes the
+  callouts as well. The body is drawn 1448 px wide so the page's label columns (D32) clear it. It is a diagram, not
+  to scale: the screen is narrower than the Deck's and the controls larger, or the callouts' lines ran together
+  over the face buttons (the first, true-to-scale drawing did that).
+- D57. **Nintendo pads read by label draw the label pressed** (package A's `[Modern] GamepadNintendoLayout`,
+  IsGamepadReadByLabel): the game's A is then the pad's right button, so `<A>` draws nin_a and the Controller
+  Layout page's callout for it starts at the A button (ui/PadGlyphs.cpp's GetPadButtonPosition, used for the glyph
+  and for the anchor's name). By position (the default) nothing changes: `<A>` is the bottom button, labelled B. By label
+  run since (D83): a town's legend draws nin_a for Select and nin_b for Back.
+- D58. **Headless runs: `pad deck` and `pad steamvirtual`** (28de:1205 and 28de:11ff; D34). SDL ignores the virtual
+  pad's ids unless `SDL_GAMECONTROLLER_ALLOW_STEAM_VIRTUAL_GAMEPAD=1` is in the environment, as Steam sets it, so a
+  run of D54's third rule sets that and `SteamDeck=1`.
+
+### Text at 1280 x 800
+
+Valve's Deck guidance: no character under 9 px high at 1280 x 800, 12 px recommended. Measured on captures of the
+Linux build at 1280 x 800 (software Vulkan, zoomed crops; px, to about half a pixel). "Capitals" is the height of a
+capital or a digit, "x" of a small letter without ascender.
+
+| screen | smallest text | capitals | x | 9 px | 12 px |
+|---|---|---|---|---|---|
+| main menu | the copyright notice (size 50) | 9.6 | 6.7 | pass | no |
+| main menu, options | the version line | 10.6 | 7.5 | pass | no |
+| main menu, options | the menu's lines | 14 | 9 | pass | pass |
+| town menu, dialogs | the text and the choices | 16 | 10.6 | pass | pass |
+| every screen | the button legend (ui/PadLegend.cpp, size 72) | 10.4 | 7 | pass | no |
+| sailing HUD | the gold / food / crew panels, the speed | 11.3 | 7.3 | pass | no |
+| sailing HUD | the date; place and ship names on the sea | 13 to 14.4 | 9 to 9.4 | pass | pass |
+| Status page | "(6 months)" under Food (size 50) | 9.3 | 6.4 | pass | no |
+| Status page | the summary | 12.5 | 8.8 | pass | pass |
+| Fleet page | "(40 crew, 75 max)", "Your flagship..." | 10 to 10.4 | 6.7 | pass | no |
+| Personal Status | "Wealth: 0 gold", "Land: ..." | 10.7 | 6.7 | pass | no |
+| Captain's Log | the entries | 13 | 9 | pass | pass |
+| Top 10 Pirates | the column caption | 11.6 | 7.9 | pass | no |
+| Pirate-O-Pedia | the index and the articles (size 67) | 12.5 to 13.3 | 8.7 | pass | pass |
+| trade screen | the goods' names over the prices | 9.6 | 6.3 | pass | no |
+| trade screen | the prices and tons | 22 | 10.6 | pass | pass |
+| Controller Layout | the callouts' labels (size 62) | 12 to 13 | 8.5 | pass | pass |
+
+Not captured: the sea battle's captions under the ship names (size 50 in battle/ShipBattleCore.cpp, so about the
+copyright notice's 9.6 / 6.7).
+
+So nothing is under 9 px by its capitals and digits, the size-50 texts by half a pixel; the small letters of
+everything set at size 72 or less are 6 to 7.5 px. Read strictly (every character, small letters too), those fail.
+Nothing was changed: the sizes are in some forty places in files of the screens (OverworldHud, StatusScreen,
+FleetStatusScreen, CareerScreen, TradeScreen, Shipwright, ShipBattleCore, MapScreen, MessageBox, PadLegend), each
+with a layout fitted to it. Proposal for the owner, smallest first: (1) the legend to size 84 (12 px capitals) in
+ui/PadLegend.cpp, checking the widest legends still fit the 4:3 page; (2) a floor in DrawHudText for small screens
+(a size under 60 drawn as 60 when the screen is under 900 px high: capitals 11.5 px), which needs every size-50
+text's box looked at, at 1280 x 800 and at 1024 x 768.
+
+## Name entry with the pad (2026-12-08)
+
+The first version left the names to the keyboard (above: out of scope; D23, D29). On a Steam Deck there is none.
+
+- D59. **A letter grid on the name screens** (ui/NamePicker.h; the sign-up sheet's name, the fleet page's Rename):
+  while the pad is the device in use, a dialog frame under the name's line with A-Z, the digits, Space, the case
+  cell, Delete and Done, 10 columns, the selected cell on the menus' bar. The d-pad and left stick move (the menus'
+  repeat, wrapping at the edges), A types the cell, X deletes, Y turns the case over for the next letter, Start (or
+  Done) accepts, B clears as before (Escape). A word starts with a capital and goes on in small letters by itself.
+  Not the Xbox's keyboard (game/NameKeyboard: only its 4 x 10 layout set-up survives in the PC exe, no drawing or
+  input code; it stays as the original's dead code): the grid has the Xbox's ten columns and is otherwise ours.
+- D60. **The grid types through the keyboard's path**: it turns the pad's keys into the keys the screens already
+  take (a character, Backspace, Enter), so the characters (letters, digits, space: the original's isalnum or ' '),
+  the longest name (25 characters and a quarter of the screen's width) and the sounds are the original's rules in
+  one place. No text cursor: the original's entry has none (append and Backspace only), so LB / RB do nothing.
+- D61. **The grid gives way to typing and comes back**: a character typed on a keyboard puts it away (the legend
+  goes back to "<A> Done   <B> Clear", A is Enter as before the grid); the pad's arrows, X or Y bring it back, and
+  that press does nothing else. So a keyboard player with a pad plugged in sees the original screen, and an
+  on-screen keyboard that sends keys does not have the grid under it.
+- D62. **Keys typed during a name entry do not make the keyboard the device in use** (TextEntryScope; one check
+  in input/Input.cpp's FilterInputMessage): an on-screen keyboard types with key events while the player holds the
+  pad, and the prompts after the entry are to stay the pad's. A mouse click or move still does.
+- D63. **Linux: SDL's text input is on only during a name entry** (platform/SdlHost.h, "Typed text";
+  SdlBeginTextEntry / SdlEndTextEntry, given the field's rectangle). It used to start with the window and never
+  stop: where SDL asks for an on-screen keyboard at SDL_StartTextInput (X11 with
+  SDL_HINT_ENABLE_STEAM_SCREEN_KEYBOARD, which Steam sets for games started from Big Picture / Gaming Mode; SDL
+  3.4.12 and later) Steam's keyboard would have been asked for at launch and never at the name. Outside an entry the
+  printable WM_CHARs the game's keys are made of (KeyMap.ini binds characters; menus, 'p', the fleet page's 'r', the
+  cheat console) come from the key presses themselves: SDL_GetKeyFromScancode with the modifiers held, so the
+  keyboard's layout, Shift and Caps Lock count as they did with text events; the number pad's digits with Num Lock
+  only, as before. The cheat console and FxEditBox (no screen uses one) take those and start no text entry.
+  `g_bSteamKeyboard` (SdlHost.h; meant for `[Modern] SteamKeyboard`, default 1) off sets
+  SDL_HINT_ENABLE_SCREEN_KEYBOARD "0" before SDL_StartTextInput, which SDL reads there ahead of Steam's hint: no
+  on-screen keyboard is asked for and the grid is the pad's way. Nothing depends on Steam's keyboard: not testable
+  without a Deck (the X11 code path is SDL's src/video/x11/SDL_x11keyboard.c, steam://open/keyboard).
+  With PIRATES64_DEBUG the entry writes "text entry: on (text input 1, on-screen keyboard: support s, shown k)".
+
+## Timing leniency for the dance and the duel (2026-12-08)
+
+For a picture and sound that arrive late (a TV, Bluetooth). Both off by default, off being the original's code path;
+how the two games judge time, what each level changes and what it leaves alone: docs/features/timing_leniency.md.
+
+- D64. **`[Modern] DanceLeniency` 0 / 1 / 2** (dance/Dance.h's g_danceLeniency): the dance has no perfect / good / miss
+  ladder but flourish / step / miss, and the step's window is two beats already; latency eats the flourish (63 to
+  146 ms of music after the downbeat). A level widens the flourish's two windows by half (x1.5, x2, a beat at most)
+  and judges the step a quarter of a beat later (1.25, 1.5 beats in, before the key is cleared at the third beat).
+  Scoring, music and the daughter are unchanged.
+- D65. **`[Modern] DuelLeniency` 0 / 1 / 2** (duel/Duel.h's g_duelLeniency): widen the input test, do not slow the
+  opponent. At the opponent's contact the player's answer must be a sixth into its animation (140 ms of play for the
+  parry); level 1 halves that, level 2 drops it, the block's random point likewise, and the riposte's window is x1.5
+  / x2. Slowing his lunges (what the easiest level does) changes every exchange and how the duel looks; the input
+  test changes nothing unless an answer was late. Speeds, the opponent's choices and the blows are unchanged.
+- D66. **Remark groups "Dance" and "Duel"** (`/R1:Dance`, `/R1:Duel`): each step key and judgement, each move's
+  start and contact, with the game's own times: how the levels were measured.
+
+## Bindings and the pad's reading (2026-12-08)
+
+The research's list for "best in class": every keyboard order on the pad, nothing bound that does nothing, short
+taps not lost, a dead zone that fits today's sticks, rumble beyond the sea battle. The settings named here are
+globals in platform/Gamepad.h with their `[Modern]` key names; the keys and an options page are another package's.
+
+- D67. **The prompts stay the pad's through mouse moves** (replaces D17's "a mouse move of 8 px" for the prompts and
+  the part of D42 that follows it). Steam Input's trackpads and gyro send mouse moves while the pad is being played
+  (Valve's guidance), and every one flipped the legend, the keypad and the texts to the keyboard's and back. Two
+  states now (platform/Gamepad.h): IsLastButtonInputGamepad / ShowPadPrompts, changed only by a pad press or by a
+  key, a click or the wheel, decides the legend bar, the keypad's glyphs and its line, ChoosePrompt's texts and the
+  mouse-only buttons that give way to the legend (the Pedia's arrows, the Hall's and the retirement screen's Exit);
+  IsLastInputGamepad / UsePadPrompts, as before also given up by a mouse move, decides the pointer and whose
+  selection counts (the hover in boxes, lists, trade, options). So a mouse moved under pad prompts shows its pointer
+  and its hover works; the next pad press hides it again.
+- D68. **Land battle: the whole keyboard on the pad** (input/Input.cpp's GetFightGamepadKey; the keys are the
+  keyboard's own, so nothing new in the battle's code but the two below). LB the next unit, RB the next target (D39),
+  X fire, Y hold, R3 centres on the unit, the d-pad up the close view, down the grid, left the bare pause (D52), L3
+  the keypad, the right stick scrolls the view (four cells a second at full, as the mouse at the screen's edge).
+  **A held LT is Shift and a held RT is Ctrl** (land/LandBattleSetup.h's IsLandShiftHeld / IsLandCtrlHeld, the one
+  place the battle now reads the modifiers): RT with the stick and A turns the unit where it stands; LT shows the
+  keypad's Shift face with each order's own button on its key, and A with the stick pointing at a key gives that
+  order too. LT shifts only the direction keys: the pad's other buttons are their own keys with or without it.
+- D69. **Land battle: B retreats, after asking** (the owner's choice). "Sound the retreat and give up the battle?"
+  in the game's message box over a still of the field, No selected first, the pad's A / B / d-pad or the mouse
+  answer it. The keyboard's Q and Shift+3 retreat at once as before. B is not "back" anywhere in the battle's loop
+  (the troop placement and the boxes read the menu map).
+- D70. **Ship battle: the triggers zoom** at sailing's pace (one level a sailing tick, the same code: IsPadZoomStepDue),
+  in the battle's own range (the keyboard's + and -); the right stick up / down zooms too. **The d-pad sets the
+  sails** (up full, down battle sails, the keypad's 8 and 2, whose keys now show those glyphs; Y still swaps), left
+  is the bare pause, L3 the keypad. LB has no job: the shots are on B and X and nothing else of the battle's is
+  without a button.
+- D71. **Nothing bound that does nothing.** Gone from the modern maps: 'x' (sailing's RT + X, which attacks like X
+  now; the sea battle's LB), 'w' (both triggers, in every scene), the sneak's ' ' / 'F' / 'z' on A / RB / LB. At
+  sea and on land **the right stick no longer moves the unseen hover cursor** (it lit HUD icons and keypad keys
+  under a pointer nobody saw): up / down zooms, as on the map. L3 is the keypad overlay's toggle ('h') wherever
+  there is one (sailing, on land, sea battle, land battle); the sneak gets the d-pad's bare pause.
+- D72. **Quick save and quick load: Back held, with LB and with RB** (the keyboard's Shift+S / Shift+L path, at sea
+  and on land): two buttons no hand presses together by accident. Back therefore opens the map as it is let go, if
+  neither was pressed meanwhile (a Back that went down in another screen does not count). On the Controller Layout
+  page under Back.
+- D73. **A press shorter than a frame is not lost** (platform/Gamepad.cpp's ReadGamepadButtons). The pads are read
+  once a frame, so a tap that began and ended between two reads never showed. SDL's button events are noted as they
+  are queued by an event watch (SDL_AddEventWatch: it sees them whoever empties the queue afterwards, so nothing
+  changes in the Linux window's pump, and Windows takes the same path), and the read gives each button its turn: a
+  tap is down for exactly one read; a button let go and pressed again within a frame is up for one read and then
+  down (a new press); two taps in two frames are two presses. Held buttons read as before, so the duel's and the
+  dance's timing at a steady frame rate is unchanged. The scripted pad sends such taps as a real one does (a `pad`
+  press that ended before the frame saw it is put through one SDL update as down, then up).
+- D74. **A radial dead zone of 0.2 for the analog reads; the digital reads keep 0.375 per axis** (replaces D10's
+  inner zone for the first; `GamepadDeadZoneShape` 1 radial, the default, 0 the original's; `GamepadDeadZone` is the
+  size, default 0.2 radial / 0.375 axial). The per-axis zone is a cross: a stick pushed forward a little left of
+  straight steered nothing. Analog readers (GetInputAxis for "Sail", "Battle", "Sneak", "Map": the helm, walking,
+  sneaking, the map's scroll; the land battle's right-stick scroll) take the stick's distance from its centre,
+  rescaled (GetGamepadAnalogThumb). The pad maps' stick channels (the menus' arrows and their 0.3 / 0.1 hysteresis,
+  the duel's up and down, the land battle's octants, "a stick moved" making the pad the device in use) are the
+  digital reads and keep 0.375 per axis exactly as before, whatever the analog size, so the smaller zone makes
+  nothing twitchy. With the axial shape both are `GamepadDeadZone`, as in 0.4.x. **Known limit:** the helm itself has
+  three positions a side ((int)(x * 2), the original's), so the smaller zone moves where the first one starts (0.6
+  of the travel instead of 0.69) and ends the cross, but does not make steering proportional: that would be a
+  change to sailing/MoveShip.cpp and battle/BattleCannon.cpp, the owner's to ask for.
+- D75. **Rumble: a strength and more of it** (`VibrationStrength` 0..100, default 100, applied where the motors are
+  set; `Vibration = 0` is still off). Short pulses, strength falling to nothing, at most 300 ms
+  (platform/MovieAndGamepad.h's PulseGamepadRumble, on the sea battle's ramp, never over a stronger one running):
+  duel (a blow taken 0.8 / 250 ms, landed 0.45 / 150, turned 0.3 / 100), dance (a missed step), land battle (the
+  party's volley; one of its men falling), sailing (a shot into one of the player's ships, the reef, a sail torn in
+  a storm's core at most every 1.5 s), sneak (the arrest). The ramps run on the game's clock, which stands still in
+  a pause or a box: one caught there was sent again every frame, without end (the sea battle's too); each is now
+  also given up on the wall clock, half a second after it should have ended.
+- D76. **Nintendo pads: by position (default) or by label** (`GamepadNintendoLayout` 0 / 1; D8 stays the default).
+  With 1, on a Switch Pro pad or Joy-Cons the button labelled A confirms and B goes back, X and Y likewise swapped
+  (ReadGamepadState); other pads are untouched. The glyphs follow (D57), so the prompts are true in both.
+- D77. **The paddles, the touchpad's click and Share, outside the Xbox's twenty channels**: the channel table
+  (GamepadInput, the input log, the summed pad 0) is the original's and stays; platform/Gamepad.h's
+  WasGamepadExtraPressed reads them beside it. Defaults: the right paddle (R4) a quick save and the left one (L4)
+  and the touchpad's click the map, at sea and on land; the second pair the keypad overlay (R5) and the bare pause
+  (L5) in every scene that has them. **No quick load on a paddle** (a grip shifting presses one; that is Back + RB)
+  and nothing on Share / Capture, which the system takes. Under Steam Input the Deck's grips are whatever the
+  player binds them to in Steam, not these.
+- D78. **At open: the player light shows 1** (SDL_SetGamepadPlayerIndex 0, every pad being player 1's, D11), **and
+  the player's own mapping database is read**: `gamecontrollerdb.txt` beside the game's files and one in the saves
+  folder (the latter wins), in SDL's format, for a pad SDL does not know; what was added is in the GamePad remarks.
+  None ships: SDL's built-in list is the release's.
+- D79. **Headless runs** (platform/HeadlessScript.h): the script's pad has the paddles, Share and the touchpad
+  (`pad rpaddle1` ...); `paddown` / `padup` and a `stick` / `trigger` time of 0 leave the input there for a chord
+  with the actions that follow; a short `pad` press is delivered as a tap (D73); "headless: pad ..." lines say a
+  short press, an analog stick coming on, an extra button, a mapping file read and the mouse taking the pointer.
+
+## Controls and Timing page (2026-12-08)
+
+The settings of the two sections above, on the options page and in Config.ini's `[Modern]` group
+(platform/WinMain.cpp's LoadModernOptions / WriteModernOptions, menu/OptionsMenu.cpp).
+
+- D80. **A "Controls and Timing" page off the options' main list** (replaces D16's "not a sub-page for two rows"; the
+  main list's Vibration row moves onto it). Rows: Stick Dead Zone, Dead Zone Shape, Vibration, Nintendo Button
+  Layout, Duel Button Chord Time (these with the pads read, as D36's rows), Dance Timing, Duel Timing and, on Linux,
+  Steam On-screen Keyboard. The timing rows are the keyboard's too, so the main list's row is there with
+  `Gamepad = 0` as well, the page then holding those. Built as the Challenge pages are: a range of eOptionRow with
+  its exit row, every change at once, Config.ini written when the options page closes (as every row of it). The
+  dead zone is a slider of 0.05 steps (0 to 0.9) with its value beside it, as the resolution's; the choices step on
+  a click or A and both ways on left / right (the Challenge pages' choices only step on: the vibration's and the
+  chord time's five want back too). A Config.ini value between the steps shows as it is until it is changed.
+  Changing the shape moves a dead zone at the old shape's default to the new one's; one the player set stays. No
+  descriptions under the rows: the page has no place for them (the legend bar is the pad's); the README has them.
+- D81. **Vibration: Off, 25, 50, 75, 100%, over the two keys** (`Vibration`, the on / off of D16, and
+  `VibrationStrength`, D75): Off writes `Vibration = 0` and keeps the strength, so either key alone still does what
+  it did. A strength between the steps shows as itself.
+- D82. **An old Config.ini's dead zone is not a choice**: every file the game wrote held `GamepadDeadZone =
+  0.375000`, set or not. With no `GamepadDeadZoneShape` key a value of 0.375 reads as the radial default 0.2; any
+  other value is kept (under the radial shape, the key being missing). The file is written back with the shape, so
+  0.375 chosen from then on stays.
+- D83. **Keys read with the others and clamped**: `GamepadDeadZoneShape` 0 / 1 (anything else radial),
+  `GamepadDeadZone` 0..0.9, `VibrationStrength` 0..100, `GamepadNintendoLayout` 0 / 1, `DanceLeniency` and
+  `DuelLeniency` 0..2, `SteamKeyboard` 0 / 1 (Linux only); a missing key gets its default and the file is written
+  back. The chord time's choices on the page are Off (0, the original's), 35, 70 (the default), 120 and 200 ms;
+  `DuelChordTime` up to 250 is kept from Config.ini.
+
 ## State at the end of the night (2026-11-16)
 
 Branch `gamepad`: 2292714 (foundation, art), a0732c5 (navigation, glyphs, prompts, keypad, controls page, Start

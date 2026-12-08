@@ -20,6 +20,9 @@
 #include "game/MonthlyUpdate.h"
 #include "game/ShipSpawn.h"
 #include "input/Input.h"
+#ifdef PIRATES_MODERN
+#include "platform/MovieAndGamepad.h"
+#endif
 #include "quest/Missions.h"
 #include "render/HudDraw.h"
 #include "render/Sky.h"
@@ -33,6 +36,9 @@
 #include "ui/MessageBox.h"
 
 // The turn per rudder step.
+#ifdef PIRATES_MODERN
+static const double s_stormRumbleGapMs = 1500.0;  // between the pad's rumbles in a storm's core
+#endif
 static const int s_rudderStepTurn = ANGLE_DEGREES(10);
 // How far a becalmed ship drifts round per tick, and how far the flagship turns off a coast it cannot land on.
 static const int s_windDriftTurn = 0xe38e38;
@@ -509,6 +515,12 @@ void MoveShip(int shipIndex)
                             // Cheat (cheats/CheatCommands.h): the storm does not tear the player's sails.
                             if (battered.sailDamage < 70 && !g_bCheatInvulnerable) {
                                 battered.sailDamage++;
+                                // The pad: a gust tearing at a sail, at most one every s_stormRumbleGapMs.
+                                static double s_stormRumbleNextMs;
+                                if (GetElapsedTimeMs() >= s_stormRumbleNextMs) {
+                                    s_stormRumbleNextMs = GetElapsedTimeMs() + s_stormRumbleGapMs;
+                                    PulseGamepadRumble(0.35f, 250);
+                                }
                             }
                         }
 #else

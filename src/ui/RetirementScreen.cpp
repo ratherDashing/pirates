@@ -275,7 +275,7 @@ void ShowRetirementScreen()
                     s_retireTextColour, HUD_ALIGN_CENTRED, -1, 0);
 
 #ifdef PIRATES_MODERN
-        if (!UsePadPrompts()) {
+        if (!ShowPadPrompts()) {
 #endif
         exitButton->Draw(g_hudWidth - g_interfaceWidth / 2 - 40, -10, -(g_hudHeight - g_interfaceHeight / 2 - 28),
                          MakeEulerRotation(0.0f, 0.0f, 0.0f), 60, exitAnimation, g_currentScaledInputLogTimeMs);

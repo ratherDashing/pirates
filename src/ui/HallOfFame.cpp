@@ -324,7 +324,7 @@ void ShowHallOfChampions()
                 }
             }
 #ifdef PIRATES_MODERN
-            if (!UsePadPrompts()) {
+            if (!ShowPadPrompts()) {
 #endif
             DrawInterfaceModelAt(s_hallButtonZ, g_hudWidth - 88, g_hudHeight - 25, clearButton, 0, 0, 0, 80,
                          clearAnimation, g_currentScaledInputLogTimeMs);
@@ -335,7 +335,7 @@ void ShowHallOfChampions()
 #endif
         }
 #ifdef PIRATES_MODERN
-        if (!UsePadPrompts()) {
+        if (!ShowPadPrompts()) {
 #endif
         DrawInterfaceModelAt(s_hallButtonZ, g_hudWidth - 40, g_hudHeight - 28, exitButton, 0, 0, 0, 60, exitAnimation,
                      g_currentScaledInputLogTimeMs);

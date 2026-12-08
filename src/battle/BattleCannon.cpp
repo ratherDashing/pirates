@@ -301,9 +301,17 @@ void MoveBattleShip(int side, int slot, bool playerSteered)
     int y = SceneY(ship.yPos);
     int cellX = (x + 500) / 1000;
     int cellY = (y + 500) / 1000;
+#ifdef PIRATES_BUGFIX
+    // A ship sailed off the edge of the map reads outside the table: there is no reef there.
+    if (cellX < 0 || cellY < 0 || cellX >= MAP_WIDTH || cellY >= MAP_HEIGHT
+        || !(g_mapFlags[cellX * MAP_HEIGHT + cellY] & MF_Reef)) {
+        return;
+    }
+#else
     if (!(g_mapFlags[cellX * MAP_HEIGHT + cellY] & MF_Reef)) {
         return;
     }
+#endif
     if (GetRoughDistanceFromComponents(x - cellX * 1000, (y - cellY * 1000) * 4) >= 1000) {
         return;
     }

@@ -14,6 +14,7 @@
 #include "core/String.h"
 #include "core/TextFormat.h"
 #include "dance/Dance.h"
+#include "duel/Duel.h"
 #include "game/Challenge.h"
 #include "game/CityEconomy.h"
 #include "input/Input.h"
@@ -257,6 +258,21 @@ static const char* const CONFIG_VIBRATION = "Vibration";
 // the travel) and g_duelChordMs.
 static const char* const CONFIG_GAMEPAD_DEAD_ZONE = "GamepadDeadZone";
 static const char* const CONFIG_DUEL_CHORD_TIME = "DuelChordTime";
+// The dead zone's shape, the rumble's strength and the Nintendo pads' reading, in [Modern]: platform/Gamepad.h's
+// g_gamepadDeadZoneShape, g_gamepadRumbleStrength (percent) and g_gamepadNintendoLayout.
+static const char* const CONFIG_GAMEPAD_DEAD_ZONE_SHAPE = "GamepadDeadZoneShape";
+static const char* const CONFIG_VIBRATION_STRENGTH = "VibrationStrength";
+static const char* const CONFIG_GAMEPAD_NINTENDO_LAYOUT = "GamepadNintendoLayout";
+// A GamepadDeadZone within this of the axial default is that default (the file holds six decimals).
+static const float s_deadZoneMatch = 0.0005f;
+// The dance's and the duel's timing leniency, in [Modern]: dance/Dance.h's g_danceLeniency and duel/Duel.h's
+// g_duelLeniency (0 the original's).
+static const char* const CONFIG_DANCE_LENIENCY = "DanceLeniency";
+static const char* const CONFIG_DUEL_LENIENCY = "DuelLeniency";
+#ifdef PIRATES_LINUX
+// The on-screen keyboard at a name field, in [Modern]: platform/SdlHost.h's g_bSteamKeyboard.
+static const char* const CONFIG_STEAM_KEYBOARD = "SteamKeyboard";
+#endif
 // Steam told the game is Sid Meier's Pirates!, in [Modern]: platform/SteamPresence.h's g_bSteamPresence.
 static const char* const CONFIG_STEAM_PRESENCE = "SteamPresence";
 // The dance's audio offset, in [Modern]: dance/Dance.h's g_danceAudioOffsetMs (ms the sound takes past Miles's own
@@ -801,9 +817,33 @@ static void LoadModernOptions(IniFile* ini, const String& path) {
     } else {
         missing = true;
     }
+    // The shape first: the dead zone's default follows it. A file from before the shape existed always holds the
+    // axial default (it was written whether set or not), which is not a choice of the player's: it gets the new
+    // shape's default. Such a file with another value keeps it.
+    bool hasDeadZoneShape = ini->GetInt(CONFIG_GAMEPAD_DEAD_ZONE_SHAPE, &value);
+    if (hasDeadZoneShape) {
+        g_gamepadDeadZoneShape = value == GAMEPAD_DEAD_ZONE_AXIAL ? GAMEPAD_DEAD_ZONE_AXIAL : GAMEPAD_DEAD_ZONE_RADIAL;
+    } else {
+        missing = true;
+    }
     float deadZone;
-    if (ini->GetFloat(CONFIG_GAMEPAD_DEAD_ZONE, &deadZone)) {
+    if (!ini->GetFloat(CONFIG_GAMEPAD_DEAD_ZONE, &deadZone)) {
+        SetGamepadDeadZone(GetGamepadDeadZoneDefault(g_gamepadDeadZoneShape));
+        missing = true;
+    } else if (!hasDeadZoneShape && deadZone > GAMEPAD_DEAD_ZONE_AXIAL_DEFAULT - s_deadZoneMatch
+               && deadZone < GAMEPAD_DEAD_ZONE_AXIAL_DEFAULT + s_deadZoneMatch) {
+        SetGamepadDeadZone(GetGamepadDeadZoneDefault(g_gamepadDeadZoneShape));
+    } else {
         SetGamepadDeadZone(deadZone);
+    }
+    if (ini->GetInt(CONFIG_VIBRATION_STRENGTH, &value)) {
+        g_gamepadRumbleStrength = value < 0 ? 0 : value > GAMEPAD_RUMBLE_STRENGTH_MAX ? GAMEPAD_RUMBLE_STRENGTH_MAX
+                                                                                       : value;
+    } else {
+        missing = true;
+    }
+    if (ini->GetInt(CONFIG_GAMEPAD_NINTENDO_LAYOUT, &value)) {
+        g_gamepadNintendoLayout = value != 0;
     } else {
         missing = true;
     }
@@ -824,6 +864,25 @@ static void LoadModernOptions(IniFile* ini, const String& path) {
     } else {
         missing = true;
     }
+    if (ini->GetInt(CONFIG_DANCE_LENIENCY, &value)) {
+        g_danceLeniency = value < DANCE_LENIENCY_OFF ? DANCE_LENIENCY_OFF
+                          : value > DANCE_LENIENCY_MAX ? DANCE_LENIENCY_MAX : value;
+    } else {
+        missing = true;
+    }
+    if (ini->GetInt(CONFIG_DUEL_LENIENCY, &value)) {
+        g_duelLeniency = value < DUEL_LENIENCY_OFF ? DUEL_LENIENCY_OFF
+                         : value > DUEL_LENIENCY_MAX ? DUEL_LENIENCY_MAX : value;
+    } else {
+        missing = true;
+    }
+#ifdef PIRATES_LINUX
+    if (ini->GetInt(CONFIG_STEAM_KEYBOARD, &value)) {
+        g_bSteamKeyboard = value != 0;
+    } else {
+        missing = true;
+    }
+#endif
     if (missing) {
         WriteModernOptions(ini);
         ini->Save(path.m_chars, false);
@@ -850,10 +909,18 @@ static void WriteModernOptions(IniFile* ini) {
     WriteConfigInt(ini, CONFIG_SHIP_HAIL_TIME, g_shipHailPercent);
     WriteConfigBool(ini, CONFIG_GAMEPAD, g_bGamepadEnabled);
     WriteConfigBool(ini, CONFIG_VIBRATION, g_bGamepadVibration);
+    WriteConfigInt(ini, CONFIG_VIBRATION_STRENGTH, g_gamepadRumbleStrength);
+    WriteConfigInt(ini, CONFIG_GAMEPAD_DEAD_ZONE_SHAPE, g_gamepadDeadZoneShape);
     WriteConfigFloat(ini, CONFIG_GAMEPAD_DEAD_ZONE, GetGamepadDeadZone());
+    WriteConfigInt(ini, CONFIG_GAMEPAD_NINTENDO_LAYOUT, g_gamepadNintendoLayout);
     WriteConfigInt(ini, CONFIG_DUEL_CHORD_TIME, g_duelChordMs);
     WriteConfigBool(ini, CONFIG_STEAM_PRESENCE, g_bSteamPresence);
     WriteConfigInt(ini, CONFIG_DANCE_AUDIO_OFFSET, g_danceAudioOffsetMs);
+    WriteConfigInt(ini, CONFIG_DANCE_LENIENCY, g_danceLeniency);
+    WriteConfigInt(ini, CONFIG_DUEL_LENIENCY, g_duelLeniency);
+#ifdef PIRATES_LINUX
+    WriteConfigBool(ini, CONFIG_STEAM_KEYBOARD, g_bSteamKeyboard);
+#endif
 }
 
 // Reads the [Cheats] group; a file without it gets it written back, as LoadFixOptions does.

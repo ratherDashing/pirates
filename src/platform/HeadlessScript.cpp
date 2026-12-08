@@ -35,7 +35,7 @@ struct HeadlessAction {
     char text[CMD_TEXT_CAPACITY];  // a `cmd` action's line
 };
 
-static_assert(HEADLESS_PAD_BUTTONS == SDL_GAMEPAD_BUTTON_DPAD_RIGHT + 1,
+static_assert(HEADLESS_PAD_BUTTONS == SDL_GAMEPAD_BUTTON_TOUCHPAD + 1,
               "the script's pad has SDL's standard buttons");
 static_assert(HEADLESS_PAD_AXES == SDL_GAMEPAD_AXIS_COUNT, "the script's pad has SDL's axes");
 
@@ -52,9 +52,11 @@ char s_commandQueue[CMD_QUEUE_CAPACITY][CMD_TEXT_CAPACITY];
 int s_commandsQueued;
 // The script's gamepad (GetHeadlessPad): its buttons, its axes (the triggers at rest), and pulled out.
 volatile LONG s_padButtons;
+volatile LONG s_padTapped;  // the buttons pressed since the last GetHeadlessPad
 volatile LONG s_padAxes[HEADLESS_PAD_AXES] = {0, 0, 0, 0, SDL_JOYSTICK_AXIS_MIN, SDL_JOYSTICK_AXIS_MIN};
 volatile LONG s_bPadUnplugged;
-// The pad family it reports (`pad xbox`, `pad playstation`, `pad nintendo`), as its USB ids: HEADLESS_PAD_FAMILY_*.
+// The pad family it reports (`pad xbox`, `pad playstation`, `pad nintendo`, `pad deck`, `pad steamvirtual`), as its
+// USB ids: HEADLESS_PAD_FAMILY_*.
 volatile LONG s_padFamily;
 
 // A `pad` action's button name: its SDL_GamepadButton, -1 for none.
@@ -69,7 +71,10 @@ int HeadlessPadButton(const char* name) {
         {"back", SDL_GAMEPAD_BUTTON_BACK}, {"lthumb", SDL_GAMEPAD_BUTTON_LEFT_STICK},
         {"rthumb", SDL_GAMEPAD_BUTTON_RIGHT_STICK}, {"up", SDL_GAMEPAD_BUTTON_DPAD_UP},
         {"down", SDL_GAMEPAD_BUTTON_DPAD_DOWN}, {"left", SDL_GAMEPAD_BUTTON_DPAD_LEFT},
-        {"right", SDL_GAMEPAD_BUTTON_DPAD_RIGHT},
+        {"right", SDL_GAMEPAD_BUTTON_DPAD_RIGHT}, {"misc1", SDL_GAMEPAD_BUTTON_MISC1},
+        {"rpaddle1", SDL_GAMEPAD_BUTTON_RIGHT_PADDLE1}, {"lpaddle1", SDL_GAMEPAD_BUTTON_LEFT_PADDLE1},
+        {"rpaddle2", SDL_GAMEPAD_BUTTON_RIGHT_PADDLE2}, {"lpaddle2", SDL_GAMEPAD_BUTTON_LEFT_PADDLE2},
+        {"touchpad", SDL_GAMEPAD_BUTTON_TOUCHPAD},
     };
     for (const auto& entry : s_names) {
         if (_stricmp(entry.name, name) == 0) {
@@ -264,6 +269,16 @@ DWORD WINAPI HeadlessScriptThread(void*) {
                              MAKELPARAM(point.x, point.y));
                 Sleep(50);
             }
+        } else if (strcmp(action.verb, "paddown") == 0 || strcmp(action.verb, "padup") == 0) {
+            int button = HeadlessPadButton(action.arg);
+            if (button < 0) {
+                HeadlessLog("headless: unknown pad button %s", action.arg);
+            } else if (strcmp(action.verb, "paddown") == 0) {
+                InterlockedOr(&s_padButtons, 1 << button);
+                InterlockedOr(&s_padTapped, 1 << button);
+            } else {
+                InterlockedAnd(&s_padButtons, ~(1 << button));
+            }
         } else if (strcmp(action.verb, "pad") == 0) {
             if (_stricmp(action.arg, "unplug") == 0 || _stricmp(action.arg, "plug") == 0) {
                 InterlockedExchange(&s_bPadUnplugged, _stricmp(action.arg, "unplug") == 0 ? 1 : 0);
@@ -281,12 +296,21 @@ DWORD WINAPI HeadlessScriptThread(void*) {
                 InterlockedExchange(&s_padFamily, HEADLESS_PAD_FAMILY_Nintendo);
                 continue;
             }
+            if (_stricmp(action.arg, "deck") == 0) {
+                InterlockedExchange(&s_padFamily, HEADLESS_PAD_FAMILY_SteamDeck);
+                continue;
+            }
+            if (_stricmp(action.arg, "steamvirtual") == 0) {
+                InterlockedExchange(&s_padFamily, HEADLESS_PAD_FAMILY_SteamVirtual);
+                continue;
+            }
             int button = HeadlessPadButton(action.arg);
             if (button < 0) {
                 HeadlessLog("headless: unknown pad button %s", action.arg);
                 continue;
             }
             InterlockedOr(&s_padButtons, 1 << button);
+            InterlockedOr(&s_padTapped, 1 << button);
             Sleep(action.x > 0 ? (DWORD)action.x : 100);
             InterlockedAnd(&s_padButtons, ~(1 << button));
         } else if (strcmp(action.verb, "stick") == 0) {
@@ -296,15 +320,20 @@ DWORD WINAPI HeadlessScriptThread(void*) {
             int axisY = left ? SDL_GAMEPAD_AXIS_LEFTY : SDL_GAMEPAD_AXIS_RIGHTY;
             InterlockedExchange(&s_padAxes[axisX], HeadlessStickAxis(action.fx));
             InterlockedExchange(&s_padAxes[axisY], HeadlessStickAxis(-action.fy));
-            Sleep((DWORD)action.x);
-            InterlockedExchange(&s_padAxes[axisX], 0);
-            InterlockedExchange(&s_padAxes[axisY], 0);
+            // A time of 0 leaves the stick there (for a chord with the actions that follow) until it is set again.
+            if (action.x > 0) {
+                Sleep((DWORD)action.x);
+                InterlockedExchange(&s_padAxes[axisX], 0);
+                InterlockedExchange(&s_padAxes[axisY], 0);
+            }
         } else if (strcmp(action.verb, "trigger") == 0) {
             int axis =
                 _stricmp(action.arg, "left") == 0 ? SDL_GAMEPAD_AXIS_LEFT_TRIGGER : SDL_GAMEPAD_AXIS_RIGHT_TRIGGER;
             InterlockedExchange(&s_padAxes[axis], HeadlessTriggerAxis(action.fx));
-            Sleep((DWORD)action.x);
-            InterlockedExchange(&s_padAxes[axis], SDL_JOYSTICK_AXIS_MIN);
+            if (action.x > 0) {
+                Sleep((DWORD)action.x);
+                InterlockedExchange(&s_padAxes[axis], SDL_JOYSTICK_AXIS_MIN);
+            }
         } else if (strcmp(action.verb, "quit") == 0) {
 #ifdef PIRATES_LINUX
             SdlPostMessage(WM_CLOSE, 0, 0);
@@ -516,6 +545,8 @@ bool RunHeadlessCommands() {
 }
 
 void GetHeadlessPad(HeadlessPadState* state) {
+    // In this order (the script sets the button, then notes the tap): a tap seen here has its button set already.
+    state->tapped = (unsigned int)InterlockedExchange(&s_padTapped, 0);
     state->buttons = (unsigned int)s_padButtons;
     for (int axis = 0; axis < HEADLESS_PAD_AXES; axis++) {
         state->axes[axis] = (short)s_padAxes[axis];

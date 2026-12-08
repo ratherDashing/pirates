@@ -98,6 +98,7 @@ Pirates64 (Sid Meier's Pirates! 64-bit rebuild), native Linux build
   $(basename "${APPIMAGE:-$0}") [game options]       play
   --game-dir DIR       use the Pirates! install in DIR (remembered)
   --import-saves DIR   copy saves (*.pirates_savegame, champ.ion, KeyMap.ini) from DIR, keeping existing ones
+  --steamdeck          print the Steam Deck guide (adding it to Steam, the controller layout, the back grips)
   --help
 
 Files: $DATA
@@ -112,6 +113,9 @@ mkdir -p "$DATA" || exit 1
 case "${1:-}" in
     --help|-h)
         usage
+        exit 0 ;;
+    --steamdeck)
+        cat "$HERE/share/doc/pirates64/steamdeck.md"
         exit 0 ;;
     --readme)
         ls "$HERE/share/doc/pirates64"

@@ -9,6 +9,12 @@ class SceneModel;
 
 // The Ctrl and Shift buttons of the on-screen keypad, lit while the key is held.
 void DrawLandModifierKeys();
+#ifdef PIRATES_MODERN
+// Shift and Ctrl as the battle reads them (the keypad's other orders; turning a unit where it stands): the keyboard's
+// keys, or the pad's triggers held, LT for Shift and RT for Ctrl (Ctrl with both, as with both keys).
+bool IsLandShiftHeld();
+bool IsLandCtrlHeld();
+#endif
 // Hands the turn to the side: its units get their moves back, the other side's are done.
 void StartLandTurn(int side);
 // Whether a unit that has not routed is still firing, charging, fighting or walking.

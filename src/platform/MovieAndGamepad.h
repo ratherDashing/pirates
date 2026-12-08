@@ -52,6 +52,14 @@ void SetGamepadChannelState(int gamepadIndex, int channelIndex, float value);
 void UpdateGamepads(bool logInput);
 void RumbleGamepads(int port, float left, float right);
 void UpdateGamepadRumble();
+#ifdef PIRATES_MODERN
+// A short rumble for something that happens to the player in a scene (a blow in a duel, a volley, a shot that hits
+// the ship): player 1's ramp (the ship battle's, which it replaces if one is running) from strength to nothing over
+// durationMs, at most GAMEPAD_PULSE_MAX_MS. Nothing while a stronger ramp is running, so the ship battle's long
+// rumbles are not cut short by a light one.
+const unsigned int GAMEPAD_PULSE_MAX_MS = 300;
+void PulseGamepadRumble(float strength, unsigned int durationMs);
+#endif
 
 // ---------------------------------------------------------------------------------------------------------------
 // Bink movies, with optional subtitles from <movie>_<LANGUAGE>.txt.

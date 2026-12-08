@@ -6,6 +6,8 @@
 #include <NiColor.h>
 #include <NiTexture.h>
 
+#include "platform/Gamepad.h"
+
 class FFont;
 class FFontText;
 
@@ -46,14 +48,22 @@ const char* GetPadButtonTag(int button);
 float GetPadGlyphAdvance(const FFont* font);
 float GetPadGlyphSize(const FFont* font);
 
-// The glyph of the button for the active pad family, NULL when its picture is missing.
+// The glyph of the button for the active pad family (the button's label on that pad: on a Nintendo pad read by its
+// labels, the game's A draws the pad's A), NULL when its picture is missing.
 NiTexture* GetPadGlyphTexture(int button);
 // The picture's name for the button in the active family ("a", "cross", "minus"): also its anchor on the controls
 // page's controller picture.
 const char* GetPadButtonArtName(int button);
-// The family whose art is drawn: the active pad's, generic pads as Xbox.
+// The family whose art is drawn: the active pad's (platform/Gamepad.h's eGamepadFamily), generic pads as Xbox.
+enum ePadArtFamily {
+    PAD_ART_Xbox = 0,
+    PAD_ART_PlayStation = 1,
+    PAD_ART_Nintendo = 2,
+    PAD_ART_Deck = 3,   // the Steam Deck and Valve's Steam Controllers
+    PAD_ART_FAMILY_COUNT = 4,
+};
 int GetPadArtFamily();
-// "xbox", "ps" or "nin": the art's file prefix.
+// "xbox", "ps", "nin" or "deck": the art's file prefix.
 const char* GetPadArtPrefix();
 
 // Draws the glyphs of the text that DrawHudText has just placed, over it, in its alpha (a black text, a shadow pass,
@@ -78,7 +88,8 @@ bool UsePadPrompts();
 // The prompt for the device in use: pad (with button tags) or keyboard.
 inline const char* ChoosePrompt(const char* keyboard, const char* pad)
 {
-    return UsePadPrompts() ? pad : keyboard;
+    // The pad's while its button was the last one used: a mouse move alone does not change them (platform/Gamepad.h).
+    return ShowPadPrompts() ? pad : keyboard;
 }
 
 #endif

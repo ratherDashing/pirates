@@ -193,3 +193,17 @@ that'd be nice"); built as a `[Map]` group the map page applies itself in the WA
 ## 2026-11-14: ship hail time
 
 A player (Lock) asked for the ship text at sea to be slowed down, centred below the ship and easier to read on dark ships. User: "Time to make a setting for the length? I think this is the only qol reasonable here imo". Built: `[Modern] ShipHailTime` (percent of the original's 40 frames per line, 100 to 400, default 100) and the options row "Ship Hails" (Normal / Slow / Slower / Slowest = 100 / 150 / 200 / 300). Only the time each line is shown grows; the hail shouts keep their frames and the blank between lines its 13 frames. Position, colour and outline are left as the original's.
+
+## 2026-12-08: names with the controller
+
+The owner plays on a Steam Deck and asked for best-in-class controller support; the names (the captain's, a ship's) were the last thing that needed a keyboard. Built: a letter grid on the name screens while the controller is in use (gamepad.md D59 to D62), and on Linux SDL's text input only during a name entry, so Steam's on-screen keyboard is asked for at the name field and not at launch (D63). `[Modern] SteamKeyboard` (default 1; 0 never asks for the on-screen keyboard) is the switch if Steam's keyboard misbehaves. Not tested on a Deck: nothing depends on Steam's keyboard appearing.
+
+## 2026-12-08: controller bindings and the pad's reading
+
+From the controller research for the Steam Deck ("best in class"). Built (gamepad.md D67 to D79): every keyboard order of the land battle on the pad, with LT as Shift and RT as Ctrl; **retreat on B with a Yes / No question** (the owner's choice; No first); the sea battle's zoom on the triggers and its sails on the d-pad; quick save / quick load on Back held with LB / RB; the dead bindings removed; presses shorter than a frame kept; a radial 0.2 dead zone for steering and walking while menus and the duel keep the old threshold; a rumble strength and short rumbles in the duel, dance, land battle, sneak and at sea; Nintendo pads optionally read by label; paddles and the touchpad's click given defaults; the player's own `gamecontrollerdb.txt` read. Prompts no longer flip to the keyboard's on a mouse move (trackpads and gyro send them): only a key, click or wheel does.
+
+Left for the owner: the helm has three positions a side in the original, so a smaller dead zone does not make steering proportional (a change to the sailing and sea battle code if wanted); no quick load on a paddle and nothing on Share (defaults chosen to be safe); whether Back opening the map on release (the price of the Back chords) feels right on the Deck. None of it has been on a real pad: scripted runs only.
+
+## 2026-12-08: controller settings
+
+The settings the controller work added (the dead zone's size and shape, the rumble's strength, Nintendo pads by label, the dance's and the duel's timing, Linux's Steam keyboard) were globals with no key read and no row. Built (gamepad.md D80 to D83): all read from and written to Config.ini's `[Modern]` group, and a "Controls and Timing" page off the options' main list (the main list's Vibration row moves there; the timing rows are there with the controller off too). An old Config.ini's `GamepadDeadZone = 0.375`, which every file held whether chosen or not, reads as the new 0.2; another value is kept. No descriptions under the rows: the options page has no place for them.

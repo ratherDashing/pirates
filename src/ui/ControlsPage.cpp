@@ -38,27 +38,28 @@ static const ControlsScene s_controlsScenes[CONTROLS_SCENE_COUNT] = {
       {PADB_A, "Bombard nearest city\n<RT> + <A>: change view"},
       {PADB_X, "Attack nearby ship"},
       {PADB_Y, "Cycle flagship"},
-      {PADB_BACK, "Map"},
+      {PADB_BACK, "Map\nHeld, <LB> / <RB>: quick save / load"},
       {PADB_LB, "Personal status"},
       {PADB_RB, "Fleet"},
       {PADB_LT, "Zoom in"},
       {PADB_RT, "Zoom out"},
       {PADB_B, "Quests"},
       {PADB_R3, "Spyglass"},
-      {PADB_START, "Menu"},
-      {-1, NULL}}},
+      {PADB_L3, "Show / hide the keypad"},
+      {PADB_START, "Menu"}}},
     {"On Land",
      {{PADB_LS, "Walk and turn"},
       {PADB_DPAD, "Left: pause"},
       {PADB_A, "Stop walking"},
       {PADB_Y, "Return to ship"},
-      {PADB_BACK, "Map"},
+      {PADB_BACK, "Map\nHeld, <LB> / <RB>: quick save / load"},
       {PADB_LB, "Personal status"},
       {PADB_RB, "Fleet"},
       {PADB_LT, "Zoom in"},
       {PADB_RT, "Zoom out"},
       {PADB_B, "Quests"},
       {PADB_R3, "Spyglass"},
+      {PADB_L3, "Show / hide the keypad"},
       {PADB_START, "Menu"},
       {-1, NULL}}},
     {"Ship Battles",
@@ -67,7 +68,11 @@ static const ControlsScene s_controlsScenes[CONTROLS_SCENE_COUNT] = {
       {PADB_B, "Previous shot type"},
       {PADB_X, "Next shot type"},
       {PADB_Y, "Full / battle sails"},
+      {PADB_DPAD, "Up: full sails\nDown: battle sails\nLeft: pause"},
       {PADB_RB, "Change view"},
+      {PADB_LT, "Zoom in"},
+      {PADB_RT, "Zoom out"},
+      {PADB_L3, "Show / hide the keypad"},
       {PADB_START, "Menu"},
       {-1, NULL}}},
     {"Dueling",
@@ -93,13 +98,21 @@ static const ControlsScene s_controlsScenes[CONTROLS_SCENE_COUNT] = {
       {PADB_A, "Move the way <LS> points"},
       {PADB_X, "Fire"},
       {PADB_Y, "Hold: end the unit's turn"},
+      {PADB_B, "Retreat (asks first)"},
+      {PADB_LB, "Next unit"},
       {PADB_RB, "Next target"},
-      {PADB_START, "Menu"},
-      {-1, NULL}}},
+      {PADB_LT, "Held: the keypad's other\norders, with <LS> + <A>"},
+      {PADB_RT, "Held: <LS> + <A> turns\nthe unit where it stands"},
+      {PADB_DPAD, "Up: close view\nDown: grid\nLeft: pause"},
+      {PADB_RS, "Scroll the view"},
+      {PADB_R3, "Centre on the unit"},
+      {PADB_L3, "Show / hide the keypad"},
+      {PADB_START, "Menu"}}},
     {"Sneaking",
      {{PADB_LS, "Walk, back away and turn"},
       {PADB_LT, "Hold to run"},
       {PADB_RT, "Hold to run"},
+      {PADB_DPAD, "Left: pause"},
       {PADB_START, "Menu"},
       {-1, NULL}}},
 };
@@ -149,7 +162,7 @@ struct ControlsAnchorSet {
     float x[s_controlsMaxAnchors];
     float y[s_controlsMaxAnchors];
 };
-static ControlsAnchorSet s_controlsAnchors[PAD_FAMILY_Nintendo + 1];
+static ControlsAnchorSet s_controlsAnchors[PAD_ART_FAMILY_COUNT];
 static bool s_bControlsPageUp;
 
 static void LoadControlsAnchors(ControlsAnchorSet& set, const char* prefix)
@@ -429,7 +442,7 @@ static void DrawControlsPage(int scene)
     g_hudTextSize = s_controlsTitleSize;
     DrawHudText(g_fonts[MENU_FONT_TITLE], title, g_hudWidth / 2, s_controlsTitleY, s_controlsTitleSize,
                 s_controlsTextColour, HUD_ALIGN_CENTRED, -1, 0);
-    if (!UsePadPrompts()) {
+    if (!ShowPadPrompts()) {
         g_hudTextSize = s_controlsFooterSize;
         DrawHudText(NULL, "Left / Right: other pages    Escape: Back", g_hudWidth / 2, s_controlsFooterY,
                     s_controlsFooterSize, s_controlsTextColour, HUD_ALIGN_CENTRED, -1, 0);

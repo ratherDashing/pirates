@@ -464,14 +464,14 @@ void DrawLandBattle()
             }
             g_clickRegionCount = 0;
             DrawLandModifierKeys();
-#ifdef PIRATES_LINUX
-            if (SdlKeyState(VK_CONTROL)) {
+#ifdef PIRATES_MODERN
+            if (IsLandCtrlHeld()) {
 #else
             if (GetAsyncKeyState(VK_CONTROL)) {
 #endif
                 DrawKeypad(s_landKeyFire, 0, KPM_LandBattleTurn);
-#ifdef PIRATES_LINUX
-            } else if (SdlKeyState(VK_SHIFT)) {
+#ifdef PIRATES_MODERN
+            } else if (IsLandShiftHeld()) {
 #else
             } else if (GetAsyncKeyState(VK_SHIFT)) {
 #endif

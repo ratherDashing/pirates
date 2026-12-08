@@ -43,11 +43,21 @@ Settings and saves
   pad and the arrow keys keep working with WASD on. On the pause menu's map page, W A S D scroll and E / Q zoom.
 - Controllers (Xbox, PlayStation, Switch Pro and most others) work without setup, plugged in before or during
   the game. Options, "Controller Layout" shows what each button does in every scene, and a bar along the bottom
-  of the screen shows it while you play with the controller. In the [Modern] group of Config.ini: Gamepad = 0
-  ignores controllers, Vibration = 0 turns rumble off (also on the options page), GamepadDeadZone (0.375, from
-  0 to 0.9) is how far a stick must move before it counts (raise it for a drifting stick), and DuelChordTime
-  (70, in milliseconds, up to 250; 0 for none) is how far apart a button and a direction may be pressed in a
-  duel and still make one move.
+  of the screen shows it while you play with the controller. Names (your captain's, a ship's) are picked from a
+  grid of letters with the controller, or typed on a keyboard. Options, "Controls and Timing" has the rest,
+  also in the [Modern] group of Config.ini: GamepadDeadZone (0 to 0.9; 0.2 by default) is how far a stick must
+  move before it counts (raise it for a drifting stick); GamepadDeadZoneShape 1 (Radial, the default) measures
+  it round the stick's centre, 0 per axis as the original did (its default dead zone is 0.375); Vibration = 0
+  turns rumble off and VibrationStrength (0 to 100, in percent) sets how strong it is; GamepadNintendoLayout = 1
+  makes a Switch pad's A confirm and B go back by their labels (0, the default, goes by position, as on an Xbox
+  pad); DuelChordTime (70, in milliseconds, up to 250; 0 for none) is how far apart a button and a direction
+  may be pressed in a duel and still make one move. Gamepad = 0 (Config.ini only) ignores controllers.
+- For screens or headphones that lag: Options, "Controls and Timing", "Dance Timing" and "Duel Timing"
+  (DanceLeniency and DuelLeniency in the [Modern] group of Config.ini: 0 Original, the default, 1 Relaxed,
+  2 Very Relaxed). Relaxed dance timing widens the flourish's window and judges the steps later; relaxed duel
+  timing lets a late parry, duck or jump still count.
+- Linux: SteamKeyboard = 0 in the [Modern] group of Config.ini (or Options, "Controls and Timing", "Steam
+  On-screen Keyboard") stops the game asking Steam for its on-screen keyboard at a name field.
 - The dance judges your steps on the beat you hear. If it still feels early or late on your speakers or
   headphones, set DanceAudioOffset in the [Modern] group of Config.ini to how much later you hear the music, in
   milliseconds (0 by default, -100 to 500; Bluetooth headphones want around 150 to 250).

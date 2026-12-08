@@ -218,10 +218,21 @@ inline bool WasPressed(const GamepadChannel& channel) {
 #endif
 }
 
+#ifdef PIRATES_MODERN
+// FlushInput is running: GetRawInput leaves the pads alone meanwhile (input/Input.cpp, GetGamepadKey).
+void SetInputFlushing(bool flushing);
+#endif
+
 // Throws away the input that is waiting.
 inline void FlushInput() {
+#ifdef PIRATES_MODERN
+    SetInputFlushing(true);
+#endif
     while (GetRawInput(NULL) != 0) {
     }
+#ifdef PIRATES_MODERN
+    SetInputFlushing(false);
+#endif
     g_clickButton = 0;
     g_mouseButtons = 0;
 }

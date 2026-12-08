@@ -83,6 +83,23 @@ extern int g_duelWeapons[DUEL_FIGHTER_COUNT];   // eDuelWeapon
 extern DuelFighter g_duelFighters[DUEL_FIGHTER_COUNT];
 extern unsigned int g_duelMoveMask;     // both fighters' allowedMoves; 0: all moves
 extern bool g_duelTwoPlayers;           // debug: fighter 1 is driven by input like fighter 0
+#ifdef PIRATES_MODERN
+// Config.ini's [Modern] DuelLeniency (0..DUEL_LENIENCY_MAX; 0, the default, is the original's duel): more time to
+// answer the opponent's lunge, for a player whose picture arrives late (a TV, Bluetooth). When the opponent's lunge
+// reaches its contact the player's answer (jump, duck, parry, dodge, swing) must be a sixth into its animation to
+// count (116 ms of the parry's 699, 140 ms of play at the usual speed): the first level halves that, the second
+// drops it (any answer under way counts). The block of a chop or slash (the parry further in than a random point of
+// its first quarter) gets the same, and the riposte's window (the answer before a random point of the lunge's first
+// third) is half as long again a level. The fighters' speeds, the opponent's choices and what a blow does are the
+// original's. Options-page label "Duel timing": "Original", "Relaxed", "Very relaxed".
+enum {
+    DUEL_LENIENCY_OFF = 0,
+    DUEL_LENIENCY_RELAXED = 1,
+    DUEL_LENIENCY_VERY_RELAXED = 2,
+    DUEL_LENIENCY_MAX = DUEL_LENIENCY_VERY_RELAXED,
+};
+extern int g_duelLeniency;
+#endif
 
 // The duel's stages, in the duel-test menu's order ("Select Stage...").
 enum eDuelStage {

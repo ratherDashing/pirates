@@ -22,6 +22,9 @@
 #include "render/SceneModel.h"
 #include "render/Sky.h"
 #include "terrain/LandscapeConfig.h"
+#ifdef PIRATES_MODERN
+#include "platform/MovieAndGamepad.h"
+#endif
 
 static const int s_landNoteColour = 0xffff4040;  // the red of "Cover" and "Forest"
 // A unit turns its leader to the target once it is further off than this.
@@ -801,6 +804,12 @@ void UpdateLandBattleSide(int side)
                             enemy.figureAnimTime[victim] = 0;
                             enemy.figureHeading[victim] = rand() % 360 * ANGLE_DEGREES(1);
                             PlayLandFigureDeathSound(&enemy, victim);
+#ifdef PIRATES_MODERN
+                            // The pad: one of the party's men falls.
+                            if (side != LAND_SIDE_PARTY) {
+                                PulseGamepadRumble(0.5f, 150);
+                            }
+#endif
                             if (enemy.figures > 2) {
                                 enemy.figures--;
                             }

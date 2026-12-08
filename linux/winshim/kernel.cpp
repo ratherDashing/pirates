@@ -1331,18 +1331,47 @@ BOOL WINAPI VirtualProtect(LPVOID, SIZE_T, DWORD, PDWORD previous) {
 
 // ---- The rest
 
-static std::string s_commandLine;
+// "pirates64.exe" and the arguments, as Windows gives the command line. Read before main too: the game's remark
+// groups register from static initialisers and take their /R switches from it, so until main sets it, it is built
+// from /proc/self/cmdline (and a function's static, so that it exists whichever file is initialised first).
+static std::string& CommandLine() {
+    static std::string s_commandLine;
+    return s_commandLine;
+}
 
 void SetCommandLine(int argc, char** argv) {
-    s_commandLine = "pirates64.exe";
+    std::string& line = CommandLine();
+    line = "pirates64.exe";
     for (int i = 1; i < argc; ++i) {
-        s_commandLine += ' ';
-        s_commandLine += argv[i];
+        line += ' ';
+        line += argv[i];
     }
 }
 
 LPSTR WINAPI GetCommandLineA(void) {
-    return (LPSTR)s_commandLine.c_str();
+    std::string& line = CommandLine();
+    if (line.empty()) {
+        line = "pirates64.exe";
+        FILE* file = fopen("/proc/self/cmdline", "rb");
+        if (file != NULL) {
+            std::string all;
+            char buffer[4096];
+            size_t read;
+            while ((read = fread(buffer, 1, sizeof(buffer), file)) > 0) {
+                all.append(buffer, read);
+            }
+            fclose(file);
+            // NUL-separated, the program first.
+            size_t start = all.find('\0');
+            while (start != std::string::npos && start + 1 < all.size()) {
+                size_t end = all.find('\0', start + 1);
+                line += ' ';
+                line += all.substr(start + 1, end == std::string::npos ? std::string::npos : end - start - 1);
+                start = end;
+            }
+        }
+    }
+    return (LPSTR)line.c_str();
 }
 
 BOOL WINAPI SetEnvironmentVariableA(LPCSTR name, LPCSTR value) {

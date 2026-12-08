@@ -36,6 +36,12 @@ It needs `libSDL3.so.0` and `libdxvk_d3d9.so.0` from the image's `/opt/deps/lib`
 Saves are in `$PIRATES64_DOCUMENTS/My Games/<folder name>/` (default `~/.local/share/pirates64/Documents`).
 `PIRATES64_DEBUG=1` sends the game's debug output to stderr. `/headlesstest /script=<file>` works as on Windows.
 
+Controllers are read through SDL on both platforms; what each button does, the options and their `Config.ini` keys
+are in `docs/features/gamepad.md` and `dist/README.txt`. Linux-only: a Steam Deck (or a pad Steam Input presents)
+gets the Deck's glyphs, and at a name field the game asks Steam for its on-screen keyboard (`SteamKeyboard = 0` in
+`[Modern]` turns that off). Setting up the AppImage on a Deck is in `README-steamdeck.md`, which the AppImage also
+prints with `--steamdeck`.
+
 ## What differs from the Windows build
 
 - Source changes are under `#ifdef PIRATES_LINUX`: the window, the message loops and the monitors in

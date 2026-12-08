@@ -38,6 +38,7 @@ cp dist/KeyMap_WASD.ini "$app/share/pirates64/"
 cp dist/README.txt "$app/share/doc/pirates64/pirates64_readme.txt"
 cp changelog.txt "$app/share/doc/pirates64/pirates64_changelog.txt"
 cp linux/README.md "$app/share/doc/pirates64/linux.md"
+cp linux/README-steamdeck.md "$app/share/doc/pirates64/steamdeck.md"
 cp linux/THIRD_PARTY_LINUX.txt "$app/share/doc/pirates64/"
 cp linux/d3dx/wine/COPYING.LIB "$app/share/doc/pirates64/COPYING.LGPL-2.1.txt"
 

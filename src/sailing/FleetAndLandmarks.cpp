@@ -46,6 +46,9 @@
 #include "sailing/WorldLocations.h"
 #include "terrain/LandscapeConfig.h"
 #include "town/TownMenu.h"
+#ifdef PIRATES_MODERN
+#include "platform/MovieAndGamepad.h"
+#endif
 
 // Headings are binary angles: a full turn is 2^32, 0 is north, clockwise.
 // World text angles are in degrees; this makes them binary angles.
@@ -282,6 +285,10 @@ void CheckShipsOnReef(int xLo, int yLo, int fleetRange, int otherRange, bool ste
             s.hullDamage += (short)(damage / (10 - g_shipTypes[s.type].size));
 #endif
             QueuePlayOrResume3D(&g_reefSound, S3D_Sailing_ReefHit, position, -1, -1, -1, -1, -1.0f, -1);
+#ifdef PIRATES_MODERN
+            // The pad: the keel on the reef.
+            PulseGamepadRumble(i == 0 ? 0.7f : 0.35f, 300);
+#endif
             if (i == 0) {
                 g_ships[0].speed -= g_ships[0].speed / 4;
             }

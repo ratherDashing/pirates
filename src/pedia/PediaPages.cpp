@@ -163,7 +163,7 @@ void UpdatePediaNavigationForPad() {
                                      PEDIA_BUTTON_RIGHT};
     static const int s_regions[5] = {PEDIA_REGION_BACK, PEDIA_REGION_FORWARD, PEDIA_REGION_INDEX, PEDIA_REGION_LEFT,
                                      PEDIA_REGION_RIGHT};
-    bool pad = UsePadPrompts();
+    bool pad = ShowPadPrompts();  // while the legend shows (platform/Gamepad.h)
     for (int i = 0; i < 5; i++) {
         if (pad) {
             HidePauseMenuButton(g_pPauseMenu, s_buttons[i]);

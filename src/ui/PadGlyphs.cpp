@@ -26,11 +26,11 @@ static const char* const s_padButtonTags[PAD_BUTTON_COUNT] = {
     "<L3>", "<R3>", "<DPAD>", "<DPADUP>", "<DPADDOWN>", "<DPADLEFT>", "<DPADRIGHT>", "<BACK>", "<START>",
 };
 
-// The art's families: PAD_FAMILY_Xbox, PAD_FAMILY_PlayStation, PAD_FAMILY_Nintendo (generic pads draw the Xbox's).
-static const int s_padArtFamilies = PAD_FAMILY_Nintendo + 1;
-static const char* const s_padArtPrefixes[s_padArtFamilies] = {"xbox", "ps", "nin"};
+// The art's families (ePadArtFamily; generic pads draw the Xbox's).
+static const int s_padArtFamilies = PAD_ART_FAMILY_COUNT;
+static const char* const s_padArtPrefixes[s_padArtFamilies] = {"xbox", "ps", "nin", "deck"};
 // Each family's picture of the button in that position. Nintendo's face buttons are labelled the other way about
-// (its bottom button is B, its left Y).
+// (its bottom button is B, its left Y). The Deck's are the Xbox's letters, its shoulders L1/R1 and L2/R2.
 static const char* const s_padArtNames[s_padArtFamilies][PAD_BUTTON_COUNT] = {
     {"a", "b", "x", "y", "lb", "rb", "lt", "rt", "ls", "rs", "l3", "r3", "dpad", "dpad_up", "dpad_down", "dpad_left",
      "dpad_right", "view", "menu"},
@@ -38,6 +38,8 @@ static const char* const s_padArtNames[s_padArtFamilies][PAD_BUTTON_COUNT] = {
      "dpad_down", "dpad_left", "dpad_right", "create", "options"},
     {"b", "a", "y", "x", "l", "r", "zl", "zr", "ls", "rs", "l3", "r3", "dpad", "dpad_up", "dpad_down", "dpad_left",
      "dpad_right", "minus", "plus"},
+    {"a", "b", "x", "y", "l1", "r1", "l2", "r2", "ls", "rs", "l3", "r3", "dpad", "dpad_up", "dpad_down", "dpad_left",
+     "dpad_right", "view", "menu"},
 };
 
 // The glyph's size and room in a line, in line heights. The pictures have a halo of an eighth of their width around
@@ -84,8 +86,16 @@ float GetPadGlyphSize(const FFont* font)
 
 int GetPadArtFamily()
 {
-    int family = GetActiveGamepadFamily();
-    return family < s_padArtFamilies ? family : PAD_FAMILY_Xbox;
+    switch (GetActiveGamepadFamily()) {
+    case PAD_FAMILY_PlayStation:
+        return PAD_ART_PlayStation;
+    case PAD_FAMILY_Nintendo:
+        return PAD_ART_Nintendo;
+    case PAD_FAMILY_Steam:
+        return PAD_ART_Deck;
+    default:
+        return PAD_ART_Xbox;
+    }
 }
 
 const char* GetPadArtPrefix()
@@ -93,9 +103,31 @@ const char* GetPadArtPrefix()
     return s_padArtPrefixes[GetPadArtFamily()];
 }
 
+// The position on the pad of the button the game reads as this one. With a Nintendo pad read by its labels
+// ([Modern] GamepadNintendoLayout, platform/Gamepad.h) the game's A is the pad's right button, its B the bottom one,
+// and X and Y likewise the other's: the glyph and the controls page's anchor must be the button the player presses.
+static int GetPadButtonPosition(int button)
+{
+    if (!IsGamepadReadByLabel()) {
+        return button;
+    }
+    switch (button) {
+    case PADB_A:
+        return PADB_B;
+    case PADB_B:
+        return PADB_A;
+    case PADB_X:
+        return PADB_Y;
+    case PADB_Y:
+        return PADB_X;
+    default:
+        return button;
+    }
+}
+
 const char* GetPadButtonArtName(int button)
 {
-    return s_padArtNames[GetPadArtFamily()][button];
+    return s_padArtNames[GetPadArtFamily()][GetPadButtonPosition(button)];
 }
 
 NiTexture* LoadPadArt(const char* name)
@@ -120,6 +152,7 @@ NiTexture* GetPadGlyphTexture(int button)
         return NULL;
     }
     int family = GetPadArtFamily();
+    button = GetPadButtonPosition(button);
     signed char& present = s_padGlyphPresent[family][button];
     if (present < 0) {
         return NULL;

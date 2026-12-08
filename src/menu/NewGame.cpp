@@ -23,6 +23,7 @@
 #include "ui/FxWidgets.h"
 #ifdef PIRATES_MODERN
 #include "platform/Gamepad.h"
+#include "ui/NamePicker.h"
 #include "ui/PadGlyphs.h"
 #include "ui/PadLegend.h"
 #endif
@@ -114,6 +115,19 @@ static const unsigned int s_shipNamePromptColour = 0xffffff80;
 static const int s_shipNameKeyWaitMs = 250;
 static const int s_shipNameKeyPollMs = 10;
 
+#ifdef PIRATES_MODERN
+// The pad's name picker (ui/NamePicker.h): on the sheet under the name's line, centred under the heading; on the
+// ship's screen under the name's dialog. The typed fields are for an on-screen keyboard to keep clear of.
+static const int s_signupPickerCentreX = 398;
+static const int s_signupPickerTop = 104;
+static const int s_signupNameFieldWidth = 370;
+static const int s_signupNameFieldHeight = 40;
+static const int s_shipNamePickerTop = 200;
+static const int s_shipNameFieldHeight = 48;
+// The sheet's hint names the picker while it is shown (EnterPlayerName's).
+static bool s_bSignupPickerShown;
+#endif
+
 static const int s_signupScreenId =
     SCREEN_DRAW_WORLD_TEXT | SCREEN_DRAW_SCREEN_POLYS | SCREEN_DRAW_INTERFACE | SCREEN_DRAW_WIDGETS;
 static const int s_signupContinueX = 543;
@@ -123,7 +137,15 @@ static const int s_signupContinueZ = -10;
 void DrawSignupHint(int item, bool enteringName)
 {
     if (enteringName) {
+#ifdef PIRATES_MODERN
+        if (s_bSignupPickerShown) {
+            g_textFormatter.SetText("Choose the letters of your name, then Done to continue.");
+        } else {
+            g_textFormatter.SetText("Type your name and press ENTER to continue.");
+        }
+#else
         g_textFormatter.SetText("Type your name and press ENTER to continue.");
+#endif
     } else {
         switch (item) {
             case SI_Difficulty + DIF_Apprentice:
@@ -508,8 +530,10 @@ void EnterPlayerName()
     String saved(g_playerName.text.m_chars);
     FlushInput();
 #ifdef PIRATES_MODERN
-    // The name is typed (the keyboard's); the pad takes it as it is, or clears it.
-    PadLegendScope legend("<A> Done   <B> Clear");
+    // The name is typed on the keyboard, or picked from a grid with the pad (ui/NamePicker.h).
+    NamePicker picker;
+    PadLegendScope legend(picker.GetLegend());
+    TextEntryScope textEntry(s_signupNameX, s_signupNameY - 8, s_signupNameFieldWidth, s_signupNameFieldHeight);
 #endif
     bool cursorShown = true;
     String name(g_playerName.text.m_chars);
@@ -520,7 +544,15 @@ void EnterPlayerName()
 #endif
     int key;
     do {
+#ifdef PIRATES_MODERN
+        s_bSignupPickerShown = picker.IsShown();
         DrawSignupSheet(true);
+        s_bSignupPickerShown = false;
+        picker.Draw(name.m_chars, s_signupPickerCentreX, s_signupPickerTop);
+        legend.Set(picker.GetLegend());
+#else
+        DrawSignupSheet(true);
+#endif
         g_hudTextSize = s_signupHeadingSize;
         g_textFormatter.SetText("Name: ");
         int x = s_signupNameX + (int)MeasureTextScaled(g_pSignupFont, g_strBuffer);
@@ -542,6 +574,9 @@ void EnterPlayerName()
         cursorShown = ((int)(GetElapsedTimeMs() - startMs) / s_nameCursorBlinkMs & 1) != 0;
         RenderFrame(false, 0.0f, NULL);
         key = GetInput("Menu");
+#ifdef PIRATES_MODERN
+        key = picker.HandleKey(key, name.m_chars);
+#endif
         if (key == INPUT_KEY_REGION + SI_Continue) {
             g_pSignupContinueButton->m_animation->Play(3, 1.0f, 1, 0, 1.0f);
             g_pSignupContinueButton->m_animation->Queue(0, 1.0f, 1, 0.0f, 1.0f);
@@ -601,8 +636,10 @@ void EnterShipName(int shipIndex)
     String saved(name);
     Ship* pShip = &g_ships[shipIndex];
 #ifdef PIRATES_MODERN
-    // The name is typed (the keyboard's); the pad takes it as it is, or clears it.
-    PadLegendScope legend("<A> Done   <B> Clear");
+    // The name is typed on the keyboard, or picked from a grid with the pad (ui/NamePicker.h).
+    NamePicker picker;
+    PadLegendScope legend(picker.GetLegend());
+    TextEntryScope textEntry(g_hudWidth / 4, s_shipNameTop, g_hudWidth / 2, s_shipNameFieldHeight);
 #endif
     do {
         // The backdrop is the top left 1024 x 768 (or 512 x 384) of its texture.
@@ -637,6 +674,10 @@ void EnterShipName(int shipIndex)
                         100, s_signupWhite, HUD_ALIGN_LEFT, -1, 0);
         }
         cursorShown = !cursorShown;
+#ifdef PIRATES_MODERN
+        picker.Draw(name.m_chars, g_hudWidth / 2, s_shipNamePickerTop);
+        legend.Set(picker.GetLegend());
+#endif
         RenderFrame(false, 0.0f, NULL);
 #ifdef PIRATES_MODERN
         int waitStartMs = (int)GetElapsedTimeMs();  // whole ms: a wait for a key
@@ -653,6 +694,9 @@ void EnterShipName(int shipIndex)
             }
             Sleep(s_shipNameKeyPollMs);
         }
+#ifdef PIRATES_MODERN
+        key = picker.HandleKey(key, name.m_chars);
+#endif
         if (key > 0 && key < INPUT_KEY_VIRTUAL) {
             int sound;
             if (key == MI_Escape) {

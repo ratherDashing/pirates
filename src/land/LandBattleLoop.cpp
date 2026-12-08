@@ -39,6 +39,10 @@
 #ifdef PIRATES_LINUX
 #include "platform/SdlHost.h"
 #endif
+#ifdef PIRATES_MODERN
+#include "platform/Gamepad.h"
+#include "ui/MessageBox.h"
+#endif
 
 static const int s_landMessageFrames = 100;
 #ifndef PIRATES_MODERN
@@ -71,6 +75,26 @@ static __forceinline void ShowLandMessage(const char* text)
 }
 
 #ifdef PIRATES_MODERN
+static const float s_landPadScrollCells = 4.0f;       // the pad's right stick at full scrolls this many cells a second
+
+// The pad's B: asks whether to retreat, over a still of the battle, as the game's other questions are asked (the
+// pad's A and B and the d-pad answer it, or the mouse). No is selected first.
+static bool ConfirmLandRetreat()
+{
+    g_pLandGround->HideLayers();
+    int textSize = g_hudTextSize;
+    short regionCount = g_clickRegionCount;
+    g_clickRegionCount = 0;
+    g_textFormatter.SetText("Sound the retreat and give up the battle?\n No, fight on.\n Yes, retreat.\n");
+    g_hudTextSize = 100;
+    int choice = ShowMessageBox(g_hudWidth / 4 + 16, g_hudHeight / 4 | 1, "snap", 0, MESSAGE_BOX_NO_TIMEOUT, NULL, NULL,
+                                0, false, false);
+    g_hudTextSize = textSize;
+    g_clickRegionCount = regionCount;
+    g_pLandGround->ShowLayers(true);
+    return choice == 1;
+}
+
 double g_landTicks;
 int g_landFrameTicks;
 static double s_landTickFraction;  // what StepLandFrameTicks carries to the next frame
@@ -183,8 +207,11 @@ DuelOutcome RunLandBattle(int city)
             }
             g_clickButton = CB_None;
         }
-#ifdef PIRATES_LINUX
-        if (SdlKeyState(VK_SHIFT) != 0 && key != 'P' && key != 'W' && key != 'Q' && key != '!' && key != 'T') {
+#ifdef PIRATES_MODERN
+        // Shift, or the pad's LT held (land/LandBattleSetup.h). Of the pad's keys only the directions (A with the
+        // stick) are shifted: its other buttons are their own keys with or without LT.
+        if (IsLandShiftHeld() && !(WasRawInputFromGamepad() && key < INPUT_KEY_VIRTUAL) && key != 'P' && key != 'W'
+            && key != 'Q' && key != '!' && key != 'T') {
 #else
         if (GetAsyncKeyState(VK_SHIFT) != 0 && key != 'P' && key != 'W' && key != 'Q' && key != '!' && key != 'T') {
 #endif
@@ -356,6 +383,15 @@ DuelOutcome RunLandBattle(int city)
                     g_audioManager.Resume(true);
                 }
                 break;
+#ifdef PIRATES_MODERN
+            case INPUT_KEY_GAMEPAD + GPAD_B:
+                // The pad's retreat. B is a button pressed without thinking (it backs out of every menu), and the
+                // retreat loses the battle: it asks first, with No selected.
+                if (g_landBattleOutcome == 0 && ConfirmLandRetreat()) {
+                    g_landBattleOutcome = -1;
+                }
+                break;
+#endif
             case 'Q':
             case INPUT_KEY_VIRTUAL + VK_NEXT + s_landKeyShift:
                 if (g_landBattleOutcome == 0) {
@@ -458,6 +494,30 @@ DuelOutcome RunLandBattle(int city)
                 g_cameraAimX = -1;
                 g_landCameraMayRecentre = false;
             }
+#ifdef PIRATES_MODERN
+            // The pad's right stick scrolls the same way (right as the mouse at the right edge, up as at the top), by
+            // how far it is pushed, s_landPadScrollCells cells a second at full; what is less than a unit is carried.
+            float scrollRight = GetGamepadAnalogThumb(g_activeGamepadPort, GPAD_RIGHT_X);
+            float scrollUp = GetGamepadAnalogThumb(g_activeGamepadPort, GPAD_RIGHT_Y);
+            static float s_landPadScrollCarryX;
+            static float s_landPadScrollCarryY;
+            if (scrollRight != 0.0f || scrollUp != 0.0f) {
+                float step = g_landTimeStep * (float)LAND_CELL_SIZE * s_landPadScrollCells / 1000.0f;
+                s_landPadScrollCarryX += scrollUp * step;
+                s_landPadScrollCarryY -= scrollRight * step;
+                int moveX = (int)s_landPadScrollCarryX;
+                int moveY = (int)s_landPadScrollCarryY;
+                s_landPadScrollCarryX -= moveX;
+                s_landPadScrollCarryY -= moveY;
+                g_landCameraX += moveX;
+                g_landCameraY += moveY;
+                g_cameraAimX = -1;
+                g_landCameraMayRecentre = false;
+            } else {
+                s_landPadScrollCarryX = 0.0f;
+                s_landPadScrollCarryY = 0.0f;
+            }
+#endif
         }
         if (g_landCameraX < (g_landGridOriginX - LAND_GRID_SIZE / 2) * LAND_CELL_SIZE) {
             g_landCameraX = (g_landGridOriginX - LAND_GRID_SIZE / 2) * LAND_CELL_SIZE;

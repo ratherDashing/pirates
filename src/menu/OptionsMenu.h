@@ -69,6 +69,19 @@ enum eOptionRow {
     OPT_EndlessWars,
     OPT_EnemyMerchantsRefuse,
     OPT_ExitRelationsSettings,
+    // The Controller Settings page: the pads' rows show only with the pads read (Config.ini's Gamepad), the timing
+    // rows always. Each changes at once and is written to Config.ini when the page closes.
+    OPT_DeadZone,             // platform/Gamepad.h's GetGamepadDeadZone, a slider of GAMEPAD_DEAD_ZONE_MAX / 0.05 steps
+    OPT_DeadZoneShape,        // g_gamepadDeadZoneShape, a choice
+    OPT_Vibration,            // g_bGamepadVibration and g_gamepadRumbleStrength, a choice: Off, 25 .. 100%
+    OPT_NintendoLayout,       // g_gamepadNintendoLayout, a choice
+    OPT_DuelChordTime,        // g_duelChordMs, a choice
+    OPT_DanceTiming,          // dance/Dance.h's g_danceLeniency, a choice
+    OPT_DuelTiming,           // duel/Duel.h's g_duelLeniency, a choice
+#ifdef PIRATES_LINUX
+    OPT_SteamKeyboard,        // platform/SdlHost.h's g_bSteamKeyboard, a check box
+#endif
+    OPT_ExitControllerSettings,
 #endif
     OPT_VideoSettings,
     OPT_AudioSettings,
@@ -76,7 +89,8 @@ enum eOptionRow {
 #ifdef PIRATES_MODERN
     OPT_ControlScheme,        // the key map, the number pad's or WASD (input/Input.h's eControlScheme)
     OPT_ControllerLayout,     // opens the controls page (ui/ControlsPage.h); with the pads read (Config.ini's Gamepad)
-    OPT_Vibration,            // the gamepads' rumble (platform/Gamepad.h's g_bGamepadVibration); with the pads read
+    OPT_ControllerSettings,   // opens the Controller Settings page (the pads' dead zone, rumble and reading, the
+                              // dance's and the duel's timing)
     OPT_ShipHails,            // how long a ship's hail lines are shown (sailing/SailingRender.h's g_shipHailPercent)
     OPT_GameplayFixes,        // opens the list of the gameplay fixes (game/GameGlobals.h's eGameplayFix) to toggle
     OPT_Challenge,            // opens the Challenge settings' first page
@@ -106,6 +120,8 @@ enum {
     OPT_CHALLENGE_LAST = OPT_ExitChallengeSettings,
     OPT_RELATIONS_FIRST = OPT_ChallengeRelations,
     OPT_RELATIONS_LAST = OPT_ExitRelationsSettings,
+    OPT_CONTROLLER_FIRST = OPT_DeadZone,
+    OPT_CONTROLLER_LAST = OPT_ExitControllerSettings,
 #endif
 };
 

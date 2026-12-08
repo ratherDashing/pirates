@@ -8,8 +8,10 @@
 
 #include "game/GameGlobals.h"
 #include "menu/PauseMenu.h"
+#include "platform/Gamepad.h"
 #include "render/HudDraw.h"
 #include "render/Widescreen.h"
+#include "ui/NamePicker.h"
 #include "ui/PadGlyphs.h"
 
 // The scopes' legends, outermost first.
@@ -24,7 +26,8 @@ static const int s_padLegendRight = 622;
 static const int s_padLegendY = 450;
 static const int s_padLegendPauseMenuY = 404;
 static const int s_padLegendPauseMenuRight = 596;
-static const int s_padLegendSize = 72;
+// Capitals of 12 pixels on an 800-pixel-high screen (the Steam Deck's), the least Valve asks for; at 72 they were 10.
+static const int s_padLegendSize = 84;
 // The pause menu's LB / RB over the ends of its tab bar, as the Xbox's banner had its tab buttons' glyphs (D37); the
 // pages' legends leave them out.
 static const int s_padLegendTabLeftX = 24;
@@ -82,7 +85,7 @@ PadLegendHidden::~PadLegendHidden()
 bool IsPadLegendShown()
 {
     return s_padLegendHidden == 0 && s_padLegendDepth > 0 && s_padLegendDepth <= s_padLegendMaxDepth
-        && s_padLegends[s_padLegendDepth - 1][0] != '\0' && UsePadPrompts();
+        && s_padLegends[s_padLegendDepth - 1][0] != '\0' && ShowPadPrompts();
 }
 
 void DrawPadLegend()
@@ -102,11 +105,12 @@ void DrawPadLegend()
     // while the legend is drawn, then goes under it.
     NiAVObjectPtr spHud = g_spInterfaceRoot->DetachChildAt(0);
     g_spInterfaceRoot->AttachChild(s_pPadLegendNode, true);
-    // Over the pause menu's tabs while they are shown (a message box over a page hides them).
+    // Over the pause menu's tabs while they are shown (a message box over a page hides them, and a name typed from a
+    // page, as the Fleet tab's rename, covers the whole screen).
     int y = s_padLegendY;
     int right = s_padLegendRight;
     bool tabs = g_pPauseMenu != NULL && g_pPauseMenu->m_open && g_pPauseMenu->m_widgets != NULL
-        && !g_pPauseMenu->m_widgets->m_root->GetAppCulled();
+        && !g_pPauseMenu->m_widgets->m_root->GetAppCulled() && !IsTextEntryActive();
     if (tabs) {
         // Left of the RB glyph at the bar's end.
         y = s_padLegendPauseMenuY;

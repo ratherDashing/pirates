@@ -65,6 +65,12 @@ void OrderLandUnit(int side, int index, int direction)
     unit.flags &= ~LUF_Holding;
 
     if (direction == LAND_ORDER_FIRE) {
+#ifdef PIRATES_MODERN
+        // The pad: the party's volley.
+        if (side == LAND_SIDE_PARTY) {
+            PulseGamepadRumble(0.4f, 200);
+        }
+#endif
         unit.flags |= LUF_Firing;
         for (int f = 0; f < LAND_FIGURES_PER_UNIT; f++) {
 #ifdef PIRATES_MODERN
@@ -85,8 +91,9 @@ void OrderLandUnit(int side, int index, int direction)
         unit.movesLeft = 0;
         return;
     }
-#ifdef PIRATES_LINUX
-    if (side == LAND_SIDE_PARTY && SdlKeyState(VK_CONTROL)) {
+#ifdef PIRATES_MODERN
+    // Ctrl, or the pad's RT held (land/LandBattleSetup.h): the unit turns where it stands.
+    if (side == LAND_SIDE_PARTY && IsLandCtrlHeld()) {
 #else
     if (side == LAND_SIDE_PARTY && GetAsyncKeyState(VK_CONTROL)) {
 #endif

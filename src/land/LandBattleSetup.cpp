@@ -46,14 +46,38 @@ static const int s_landSightRange = 10 * LAND_CELL_SIZE;
 // The world position of grid cell 0's corner, from the grid's origin cell, plus the half cell that rounds.
 static const int s_landGridOffset = LAND_GRID_SIZE / 2 * LAND_CELL_SIZE + LAND_CELL_SIZE / 2;
 
+#ifdef PIRATES_MODERN
+static bool IsLandKeyHeld(int virtualKey, int trigger)
+{
+#ifdef PIRATES_LINUX
+    if (SdlKeyState(virtualKey) != 0) {
+#else
+    if (GetAsyncKeyState(virtualKey) != 0) {
+#endif
+        return true;
+    }
+    return g_gamepads.pads[g_activeGamepadPort].channels[trigger].value != 0.0f;
+}
+
+bool IsLandCtrlHeld()
+{
+    return IsLandKeyHeld(VK_CONTROL, GPAD_RIGHT_TRIGGER);
+}
+
+bool IsLandShiftHeld()
+{
+    return IsLandKeyHeld(VK_SHIFT, GPAD_LEFT_TRIGGER);
+}
+#endif
+
 void DrawLandModifierKeys()
 {
     if (!g_bKeypadExpanded) {
         return;
     }
 #ifdef PIRATES_MODERN
-    // With the pad, the keypad is its own (DrawKeypad), which has no Ctrl or Shift.
-    if (UsePadPrompts()) {
+    // With the pad, the keypad is its own (DrawKeypad), whose line names the triggers that stand for Ctrl and Shift.
+    if (ShowPadPrompts()) {
         return;
     }
 #endif

@@ -17,6 +17,9 @@
 #include "sailing/MapShips.h"
 #include "sailing/SailingLoop.h"
 #include "terrain/LandscapeConfig.h"
+#ifdef PIRATES_MODERN
+#include "platform/MovieAndGamepad.h"
+#endif
 
 static const int s_shotMuzzleTilt = -ANGLE_DEGREES(20);  // down
 // Med units a shot flies each frame; also the ms of an effect's animation per frame.
@@ -158,6 +161,8 @@ void UpdateMapShots()
                         shot.flags |= MSF_Hit;
                         shot.frame = shot.flightFrames;
                         s_shotProgress[i] = shot.flightFrames;
+                        // The pad: a shot into one of the player's ships (the flagship's the hardest).
+                        PulseGamepadRumble(s == 0 ? 0.8f : 0.4f, 250);
                         // Cheat (cheats/CheatCommands.h): the forts' shots do not hole the player's ships.
                         if (rand1(5 - g_difficulty) <= s && !g_bCheatInvulnerable) {
                             int damage = target.hullDamage + 4 + g_difficulty * 2;

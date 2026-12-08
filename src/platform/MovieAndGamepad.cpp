@@ -757,9 +757,42 @@ void RumbleGamepads(int port, float left, float right) {
     }
 }
 
+#ifdef PIRATES_MODERN
+void PulseGamepadRumble(float strength, unsigned int durationMs) {
+    GamepadRumbleRamp& ramp = g_rumbleRamps[0];
+    if (ramp.active) {
+        double elapsed = g_currentScaledInputLogTimeMs - ramp.startMs;
+        if (elapsed >= 0.0 && elapsed < ramp.durationMs) {
+            float t = (float)(elapsed / ramp.durationMs);
+            if ((ramp.toLeft - ramp.fromLeft) * t + ramp.fromLeft > strength) {
+                return;
+            }
+        }
+    }
+    ramp.fromLeft = strength;
+    ramp.fromRight = strength;
+    ramp.toLeft = 0.0f;
+    ramp.toRight = 0.0f;
+    ramp.durationMs = durationMs > GAMEPAD_PULSE_MAX_MS ? GAMEPAD_PULSE_MAX_MS : durationMs;
+    ramp.startMs = g_currentScaledInputLogTimeMs;
+    ramp.active = true;
+}
+
+// The ramps run on the game's clock, which stands still while the game is paused or a box is up: one caught there
+// would be sent again every frame, a rumble without end. Each is also given up once that clock has stood still this
+// long on the wall clock. Not this long after it should have ended on the wall clock: below five frames a second the
+// game's clock runs slower than the wall's (a frame counts at most s_maxFrameSeconds), and that cut ramps short.
+static const double s_rumbleRampGraceMs = 500.0;
+#endif
+
 void UpdateGamepadRumble() {
 #ifdef PIRATES_MODERN
     double now = g_currentScaledInputLogTimeMs;
+    // Per ramp: its start and the game's clock as last seen, and the wall clock when either was last seen to change.
+    static double s_rampSeenStartMs[sizeof(g_rumbleRamps) / sizeof(g_rumbleRamps[0])];
+    static double s_rampSeenNowMs[sizeof(g_rumbleRamps) / sizeof(g_rumbleRamps[0])];
+    static double s_rampWallStartMs[sizeof(g_rumbleRamps) / sizeof(g_rumbleRamps[0])];
+    double wallNow = GetElapsedTimeMs();
 #else
     int now = g_currentScaledInputLogTimeMs;
 #endif
@@ -769,9 +802,15 @@ void UpdateGamepadRumble() {
             continue;
         }
 #ifdef PIRATES_MODERN
+        if (ramp.startMs != s_rampSeenStartMs[player] || now != s_rampSeenNowMs[player]) {
+            s_rampSeenStartMs[player] = ramp.startMs;
+            s_rampSeenNowMs[player] = now;
+            s_rampWallStartMs[player] = wallNow;
+        }
         double elapsed = now - ramp.startMs;
         // A start time in the future counts as past the end (the original's unsigned compare).
-        if (elapsed < 0.0 || elapsed > ramp.durationMs) {
+        if (elapsed < 0.0 || elapsed > ramp.durationMs
+            || wallNow - s_rampWallStartMs[player] > s_rumbleRampGraceMs) {
 #else
         int elapsed = now - ramp.startMs;
         // Compared unsigned: a start time in the future counts as past the end.
