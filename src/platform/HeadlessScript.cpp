@@ -287,6 +287,18 @@ SHORT WINAPI HeadlessGetAsyncKeyState(int key) {
     return s_systemGetAsyncKeyState(key);
 }
 
+#ifdef PIRATES_LINUX
+// There is no import to redirect: the Win32 layer (linux/winshim/user.cpp, declared in its <windows.h>) asks the
+// script first.
+SHORT HeadlessHeldKey(int key) {
+    return s_headlessHeld[key & 0xff] != 0 ? (SHORT)0x8000 : 0;
+}
+
+void HookPolledKeys() {
+    PiratesSetAsyncKeyStateHook(HeadlessHeldKey);
+    HeadlessLog("headless: GetAsyncKeyState redirected");
+}
+#else
 void HookPolledKeys() {
     BYTE* image = (BYTE*)GetModuleHandleA(NULL);
     IMAGE_NT_HEADERS* nt = (IMAGE_NT_HEADERS*)(image + ((IMAGE_DOS_HEADER*)image)->e_lfanew);
@@ -307,6 +319,7 @@ void HookPolledKeys() {
         }
     }
 }
+#endif
 
 }  // namespace
 

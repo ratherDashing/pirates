@@ -1,2 +1,5 @@
-add_library(winshim STATIC winshim_placeholder.cpp)
+file(GLOB WINSHIM_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/*.cpp)
+add_library(winshim STATIC ${WINSHIM_SOURCES})
+target_include_directories(winshim PRIVATE ${ROOT}/src ${CMAKE_BINARY_DIR}/generated)
 target_link_libraries(winshim PRIVATE win_compat)
+target_compile_options(winshim PRIVATE -Wall -Wno-unused-parameter -Wno-missing-field-initializers)

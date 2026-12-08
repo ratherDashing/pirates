@@ -1,0 +1,39 @@
+Wine sources used by the native d3dx library
+=============================================
+
+Origin: https://gitlab.winehq.org/wine/wine, tag wine-11.0. Licence: LGPL 2.1 or later (COPYING.LIB;
+each file keeps its own header).
+
+  d3dx9_36/         from dlls/d3dx9_36: core.c d3dx_helpers.c effect.c math.c preshader.c shader.c
+                    surface.c texture.c util.c volume.c, d3dx9_private.h d3dx_helpers.h,
+                    bcdec.h stb_dxt.h (third-party headers Wine vendors; their own licences inside)
+  d3dcompiler_43/   from dlls/d3dcompiler_43: the shader assembler (asmparser.c asmshader.l asmshader.y
+                    bytecodewriter.c utils.c utils.h d3dcompiler_private.h) and compiler.c
+  include/wine/     list.h and rbtree.h from include/wine, unchanged.
+                    debug.h is NOT Wine's: it is this build's stand-in (TRACE/WARN/FIXME/ERR to stderr
+                    when D3DX_DEBUG=1..3).
+
+Not taken (nothing here needs them): mesh.c xfile.c font.c sprite.c line.c animation.c skin.c render.c
+main.c of d3dx9_36; blob.c linker.c reflection.c of d3dcompiler_43.
+
+The sources are compiled as they are, against the Wine 9.0 SDK headers of the build image, with
+D3DX_SDK_VERSION=43. Every change is marked with a "PIRATES:" comment:
+
+  d3dx9_36/util.c         map_view_of_file() and write_buffer_to_file() use stdio through PiratesFopen()
+                          instead of CreateFileW()/file mappings; no GetLastError().
+  d3dx9_36/shader.c       D3DXAssembleShader() calls D3DAssemble() directly (no DLL lookup); the include
+                          handler reads files through PiratesFopen().
+  d3dx9_36/d3dx_helpers.c the WIC (windowscodecs) code is removed: BMP is decoded by port/image_bmp.c,
+                          PNG/JPG/TIFF/GIF/WMP loading and saving through WIC return E_NOTIMPL.
+  d3dx9_36/effect.c       ID3DXEffectCompiler is implemented (Wine has a stub): the effect is compiled on
+                          creation and the ID3DXBaseEffect methods are answered by an effect object loaded
+                          without a device, which the loader now allows; OnResetDevice() returns D3D_OK;
+                          _recalloc() replaced.
+  d3dx9_36/d3dx9_private.h  one declaration the Wine 9.0 headers lack.
+  d3dcompiler_43/compiler.c file includes through PiratesFopen(); D3DCompileFromFile() and
+                          D3DLoadModule() removed. vkd3d_D3DCompile2VKD3D() and vkd3d_D3DPreprocess(),
+                          which Wine gets from its vkd3d-utils, are in port/d3dcompiler.c.
+  d3dcompiler_43/asmshader.y  "def cN" with three values is accepted (the game's PSDepths.psh).
+
+Win32 functions the sources still call (MultiByteToWideChar, EnterCriticalSection, FindResource, ...)
+are redirected to port/d3dx_port.c by the force-included port/d3dx_port.h.

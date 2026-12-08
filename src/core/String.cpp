@@ -495,7 +495,8 @@ void String::Format(const char* format, ...) {
 // Sizes the buffer from an upper bound of the formatted length, then prints into it.
 template <>
 void String::FormatV(const char* format, va_list args) {
-    va_list argsSave = args;
+    va_list argsSave;
+    va_copy(argsSave, args);
     int maxLength = 0;
     for (const char* p = format; *p != '\0'; p++) {
         if (*p != '%' || *++p == '%') {
@@ -904,7 +905,8 @@ void WideString::Format(const wchar_t* format, ...) {
 // As String::FormatV. Narrow characters and strings in the arguments are converted in the "C" locale.
 template <>
 void WideString::FormatV(const wchar_t* format, va_list args) {
-    va_list argsSave = args;
+    va_list argsSave;
+    va_copy(argsSave, args);
     bool narrowArgs = false;
     int maxLength = 0;
     for (const wchar_t* p = format; *p != L'\0'; p++) {

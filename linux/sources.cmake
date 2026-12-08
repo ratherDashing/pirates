@@ -696,6 +696,4 @@ set(GAME_SOURCES
   src/sneak/SneakAroundTown.cpp
   src/sneak/SneakDraw.cpp
   src/platform/EvalTimelock.cpp
-  src/cpu_gate.cpp
-  src/platform/D3DXGuids.cpp
-  src/platform/CrashHandler.cpp)
+  src/platform/D3DXGuids.cpp)

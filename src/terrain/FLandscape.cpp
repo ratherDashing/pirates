@@ -27,7 +27,7 @@ static const char* s_landscapeRemarkGroupId = RegisterRemarkGroup(s_landscapeRem
 // InterpolateHeight: a sample square's next row is the one below it unless that is past the last row.
 #define LANDSCAPE_NEXT_ROW_MARGIN 1.5f
 
-static bool OutputLandscapeRemarksF(int level, const char* format, ...) {
+bool OutputLandscapeRemarksF(int level, const char* format, ...) {
     if (!g_bOutputRemarks || (level != RL_Always && g_remarkLevels == 0)) {
         return false;
     }

@@ -121,7 +121,7 @@ private:
     CRITICAL_SECTION m_lock;
     std::vector<AudioCommand> m_posted;  // the game thread's, under m_lock
     std::vector<AudioCommand> m_taken;   // the audio thread's round, swapped out of m_posted
-    volatile long m_outstanding;
+    volatile LONG m_outstanding;
 };
 #else
 // A ring of commands: the game thread posts at m_write, the audio thread takes them from m_read.

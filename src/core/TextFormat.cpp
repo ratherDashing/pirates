@@ -276,13 +276,21 @@ int TextFormatter::FindVariable(const char* text) {
     return -1;
 }
 
+#ifdef PIRATES_LINUX
+char* TextFormatter::SetTextArgs(const char* format, ...) {
+#else
 char* TextFormatter::SetText(const char* format, ...) {
+#endif
     va_list args;
     va_start(args, format);
     return FormatV(format, args, false);
 }
 
+#ifdef PIRATES_LINUX
+char* TextFormatter::AppendTextArgs(const char* format, ...) {
+#else
 char* TextFormatter::AppendText(const char* format, ...) {
+#endif
     va_list args;
     va_start(args, format);
     return FormatV(format, args, true);
@@ -434,7 +442,11 @@ void TextFormatter::ExpandTokens(String** in, String** out, va_list args) {
             case TTK_NEUTER_PLURAL:
             case TTK_SINGULAR:
             case TTK_PLURAL: {
+#ifdef PIRATES_LINUX
+                const NameRecord* record = va_arg(args, const NameRecord*);
+#else
                 const NameRecord* record = &va_arg(args, NameRecord);
+#endif
                 if (!TextTranslates(this)) {
                     value = &record->text;
                     break;

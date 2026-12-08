@@ -32,6 +32,7 @@
 #include "town/TownLeaders.h"
 #include "town/TradeScreen.h"
 #include "ui/MessageBox.h"
+#include "input/Input.h"
 
 // ApproachTown's choices.
 enum {

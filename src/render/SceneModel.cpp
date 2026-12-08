@@ -773,6 +773,11 @@ void SceneModel::Unload() {
     Reset(NULL);
 }
 
+#ifdef PIRATES_LINUX
+extern "C" char __executable_start;
+extern "C" char _end;
+#endif
+
 // A model that is one of the game's global objects (unloaded at shutdown) and not one made with new (deleted).
 static bool IsStaticSceneModel(const SceneModel* model) {
 #ifdef PIRATES_MODERN
@@ -780,8 +785,14 @@ static bool IsStaticSceneModel(const SceneModel* model) {
     // the linker put every global model before that marker and the heap lies above the image: here neither does
     // (a global model past the marker was deleted, which corrupted the heap at exit). Whether the address lies in
     // the program's image says the same thing without depending on either.
+#ifdef PIRATES_LINUX
+    // The linker's own marks of where the program's image starts and ends.
+    static const char* s_imageStart = &__executable_start;
+    static const char* s_imageEnd = &_end;
+#else
     static const char* s_imageStart = NULL;
     static const char* s_imageEnd = NULL;
+#endif
     if (s_imageStart == NULL) {
         const char* base = (const char*)GetModuleHandleA(NULL);
         const IMAGE_NT_HEADERS* headers =

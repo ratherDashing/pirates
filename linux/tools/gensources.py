@@ -69,7 +69,9 @@ def main():
     out.append('set(GAMEBRYO_INCLUDE_DIRS\n  %s)' % '\n  '.join(incs))
     game = re.findall(r'<ClCompile Include="([^"]+)"', open(os.path.join(ROOT, 'pirates.vcxproj')).read())
     game = [g.replace('\\', '/') for g in game]
-    out.append('set(GAME_SOURCES\n  %s)' % '\n  '.join(g for g in game if os.path.exists(os.path.join(ROOT, g))))
+    # cpu_gate.cpp (the exe's entry point) and CrashHandler.cpp (minidumps) are Windows': linux/winshim has their parts.
+    skip = ('src/cpu_gate.cpp', 'src/platform/CrashHandler.cpp')
+    out.append('set(GAME_SOURCES\n  %s)' % '\n  '.join(g for g in game if g not in skip and os.path.exists(os.path.join(ROOT, g))))
     with open(os.path.join(ROOT, 'linux', 'sources.cmake'), 'w') as f:
         f.write('\n'.join(out) + '\n')
     print('%d engine include dirs, %d game files' % (len(incs), len(game)))

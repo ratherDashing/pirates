@@ -6,6 +6,8 @@
 #define __noop(...) ((void)0)
 #define _alloca __builtin_alloca
 #define __debugbreak() __builtin_trap()
+#define _M_X64 100
+#define _M_AMD64 100
 #define __assume(x) __builtin_assume(x)
 
 #ifdef __cplusplus
@@ -16,6 +18,9 @@
 #include <cstring>
 #include <cstdarg>
 #include <cmath>
+#include <cwchar>
+#include <cwctype>
+#include <string>
 #else
 #include <stddef.h>
 #include <stdint.h>
@@ -24,6 +29,8 @@
 #include <string.h>
 #include <stdarg.h>
 #include <math.h>
+#include <wchar.h>
+#include <wctype.h>
 #endif
 #include <strings.h>
 #include <sys/stat.h>

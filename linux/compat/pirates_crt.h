@@ -42,6 +42,47 @@ unsigned int _clearfp(void);
 unsigned int _rotl(unsigned int value, int shift);
 unsigned int _rotr(unsigned int value, int shift);
 
+char* _strnset(char* text, int c, size_t count);
+#define _TRUNCATE ((size_t)-1)
+#define _MCW_PC 0x00030000
+#define _PC_24 0x00020000
+#define _PC_53 0x00010000
+#define _PC_64 0x00000000
+extern char** __argv;
+extern int __argc;
+int _snprintf_s(char* buffer, size_t size, size_t count, const char* format, ...);
+
+// Wide characters are Windows' 16-bit ones here (-fshort-wchar), which glibc's wide functions do not understand:
+// the ones the game uses are ours (linux/winshim/crt.cpp).
+size_t PiratesWcslen(const wchar_t* text);
+wchar_t* PiratesWcscpy(wchar_t* to, const wchar_t* from);
+wchar_t* PiratesWcscat(wchar_t* to, const wchar_t* from);
+int PiratesWcscmp(const wchar_t* a, const wchar_t* b);
+int PiratesWcsncmp(const wchar_t* a, const wchar_t* b, size_t count);
+int PiratesWcsicmp(const wchar_t* a, const wchar_t* b);
+wchar_t* PiratesWcschr(const wchar_t* text, wchar_t c);
+wchar_t* PiratesWcsrchr(const wchar_t* text, wchar_t c);
+int PiratesWcscpyS(wchar_t* to, size_t size, const wchar_t* from);
+int PiratesWcscatS(wchar_t* to, size_t size, const wchar_t* from);
+int PiratesWtoi(const wchar_t* text);
+int PiratesIswdigit(wchar_t c);
+int PiratesVswprintf(wchar_t* buffer, const wchar_t* format, va_list args);
+int PiratesSwprintf(wchar_t* buffer, const wchar_t* format, ...);
+#define wcslen PiratesWcslen
+#define wcscpy PiratesWcscpy
+#define wcscat PiratesWcscat
+#define wcscmp PiratesWcscmp
+#define wcsncmp PiratesWcsncmp
+#define _wcsicmp PiratesWcsicmp
+#define wcschr PiratesWcschr
+#define wcsrchr PiratesWcsrchr
+#define wcscpy_s PiratesWcscpyS
+#define wcscat_s PiratesWcscatS
+#define _wtoi PiratesWtoi
+#define iswdigit PiratesIswdigit
+#define vswprintf PiratesVswprintf
+#define swprintf PiratesSwprintf
+
 // Files by Windows path: backslashes, any letter case, drive-relative to the game's folder.
 // -> the path as it is on disk (in a static per-thread buffer), or the lower-cased guess when nothing matches.
 const char* PiratesUnixPath(const char* windowsPath);

@@ -20,7 +20,7 @@ static void SetAllRemarkLevels(int level) {
         level = REMARK_LEVEL_MAX;
     }
     // The level repeated in every group's two bits.
-    g_remarkLevels = (__int64)level * 0x5555555555555555i64;
+    g_remarkLevels = (__int64)level * 0x5555555555555555LL;
 }
 
 void OutputDebugStringF(const char* format, ...) {

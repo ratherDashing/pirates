@@ -1,0 +1,919 @@
+// The Miles calls the game makes (linux/miles/include/mss.h): a pool of voices, each pulling float frames from a
+// decoder, resampled and mixed into one stereo SDL3 audio stream.
+#include <mss.h>
+
+#include <math.h>
+#include <string.h>
+
+#include <mutex>
+#include <vector>
+
+#include <SDL3/SDL.h>
+
+#include "decoder.h"
+#include "miles_internal.h"
+
+namespace {
+
+const int MAX_SAMPLES = 256;
+const int DEFAULT_SAMPLES = 64;  // Miles' default DIG_MIXER_CHANNELS; the game sizes its voice lists by it
+const int DECODE_FRAMES = 512;
+const int PREFERENCE_COUNT = 64;
+const float PI = 3.14159265f;
+const float SPEED_OF_SOUND = 343.0f;  // metres per second
+
+struct Vec3 {
+    float x, y, z;
+};
+
+Vec3 Sub(Vec3 a, Vec3 b) {
+    return {a.x - b.x, a.y - b.y, a.z - b.z};
+}
+
+float Dot(Vec3 a, Vec3 b) {
+    return a.x * b.x + a.y * b.y + a.z * b.z;
+}
+
+Vec3 Cross(Vec3 a, Vec3 b) {
+    return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x};
+}
+
+// -> the length; v is left alone when it is too short to have a direction.
+float Normalise(Vec3* v) {
+    float length = sqrtf(Dot(*v, *v));
+    if (length > 1e-6f) {
+        v->x /= length;
+        v->y /= length;
+        v->z /= length;
+    }
+    return length;
+}
+
+}  // namespace
+
+struct _SAMPLE {
+    U32 status = SMP_FREE;
+    Decoder* decoder = NULL;
+    float volume = 1.0f;
+    float pan = 0.5f;
+    S32 loopCount = 1;  // plays left, this one included; 0 is for ever
+    S32 rate = 22050;
+    AILSAMPLECB onEnd = NULL;
+
+    bool is3D = false;
+    Vec3 position = {0, 0, 0};
+    Vec3 velocity = {0, 0, 0};  // per millisecond
+    Vec3 face = {0, 0, 1};
+    Vec3 up = {0, 1, 0};
+    float minDistance = 1.0f;
+    float maxDistance = 200.0f;
+    float coneInner = 360.0f;
+    float coneOuter = 360.0f;
+    float coneOuterVolume = 1.0f;
+
+    // Decoded frames not yet played. bufferPos is the play head inside it (fractional: the resampler interpolates
+    // between two frames); bufferBase is how many frames of the sound came before buffer[0], counting on through
+    // loops.
+    std::vector<float> buffer;
+    int bufferFrames = 0;
+    double bufferPos = 0.0;
+    uint64_t bufferBase = 0;
+    // The gains the last mixed block ended on; the next block ramps from them so a volume or position change does
+    // not click.
+    bool gainsSet = false;
+    float gainLeft = 0.0f;
+    float gainRight = 0.0f;
+};
+
+struct _STREAM {
+    HSAMPLE sample;
+    bool started;
+    bool pausedWhilePlaying;
+};
+
+struct _DIG_DRIVER {
+    int rate = 22050;
+    SDL_AudioStream* output = NULL;
+    uint64_t mixedFrames = 0;
+    Vec3 listenerPosition = {0, 0, 0};
+    Vec3 listenerFace = {0, 0, 1};
+    Vec3 listenerUp = {0, 1, 0};
+    float distanceFactor = 1.0f;
+    float rolloffFactor = 1.0f;
+    float dopplerFactor = 1.0f;
+};
+
+namespace {
+
+struct Miles {
+    // Recursive, as Miles' own lock is: the game's end callbacks call back in (AIL_end_sample and others) from
+    // the mixer.
+    // Never held while calling into SDL's audio stream: the audio callback runs with the stream locked and then
+    // takes this one.
+    std::recursive_mutex mutex;
+    _SAMPLE samples[MAX_SAMPLES];
+    _DIG_DRIVER* driver = NULL;
+    SINTa preferences[PREFERENCE_COUNT] = {};
+    AILMEMALLOCCB alloc = NULL;
+    AILMEMFREECB free = NULL;
+    bool manualMixing = false;
+    char redistDirectory[512] = "";
+
+    Miles() {
+        ResetPreferences();
+    }
+
+    // Miles' defaults for the ones that mean something here.
+    void ResetPreferences() {
+        memset(preferences, 0, sizeof(preferences));
+        preferences[DIG_MIXER_CHANNELS] = DEFAULT_SAMPLES;
+        preferences[DIG_3D_MUTE_AT_MAX] = 1;
+        preferences[DIG_DS_MIX_FRAGMENT_CNT] = 48;
+    }
+};
+
+// Never destroyed: the game shuts Miles down from atexit, and the mixer thread may outlive static destructors.
+Miles& State() {
+    static Miles* miles = new Miles;
+    return *miles;
+}
+
+typedef std::lock_guard<std::recursive_mutex> Lock;
+
+
+int SampleLimit() {
+    SINTa limit = State().preferences[DIG_MIXER_CHANNELS];
+    return limit < 1 ? 1 : limit > MAX_SAMPLES ? MAX_SAMPLES : (int)limit;
+}
+
+bool IsLive(HSAMPLE s) {
+    Miles& m = State();
+    return s >= m.samples && s < m.samples + MAX_SAMPLES && s->status != SMP_FREE;
+}
+
+// Everything AIL_init_sample resets; the status becomes SMP_DONE.
+void InitSample(HSAMPLE s) {
+    delete s->decoder;
+    *s = _SAMPLE();
+    s->status = SMP_DONE;
+}
+
+void SeekSample(HSAMPLE s, uint64_t frame) {
+    if (s->decoder->totalFrames != 0 && frame > s->decoder->totalFrames) {
+        frame = s->decoder->totalFrames;
+    }
+    s->decoder->Seek(frame);
+    s->bufferFrames = 0;
+    s->bufferPos = 0.0;
+    s->bufferBase = frame;
+}
+
+uint64_t PlayedFrame(HSAMPLE s) {
+    uint64_t frame = s->bufferBase + (uint64_t)s->bufferPos;
+    uint64_t total = s->decoder->totalFrames;
+    return total != 0 && frame > total ? frame % total : frame;
+}
+
+HSAMPLE AllocateSample() {
+    Miles& m = State();
+    int limit = SampleLimit();
+    for (int i = 0; i < limit; i++) {
+        if (m.samples[i].status == SMP_FREE) {
+            InitSample(&m.samples[i]);
+            return &m.samples[i];
+        }
+    }
+    return NULL;
+}
+
+void ReleaseSample(HSAMPLE s) {
+    InitSample(s);
+    s->status = SMP_FREE;
+}
+
+// Drops the frames already played and decodes the next block after what is left, going round to the start of the
+// sound when it loops. False when nothing more could be decoded: the sound has ended.
+bool Refill(HSAMPLE s) {
+    Decoder* decoder = s->decoder;
+    int channels = decoder->channels;
+    int played = (int)s->bufferPos;
+    if (played > s->bufferFrames) {
+        played = s->bufferFrames;
+    }
+    int kept = s->bufferFrames - played;
+    s->buffer.resize((size_t)(kept + DECODE_FRAMES) * channels);
+    if (played > 0 && kept > 0) {
+        memmove(&s->buffer[0], &s->buffer[(size_t)played * channels], (size_t)kept * channels * sizeof(float));
+    }
+    s->bufferBase += played;
+    s->bufferPos -= played;
+
+    int decoded = 0;
+    bool rewound = false;
+    while (decoded < DECODE_FRAMES) {
+        int got = (int)decoder->Read(&s->buffer[(size_t)(kept + decoded) * channels], DECODE_FRAMES - decoded);
+        decoded += got;
+        if (decoded == DECODE_FRAMES) {
+            break;
+        }
+        // The end of the sound. A sound that gives nothing right after a rewind is empty: stop rather than spin.
+        if (s->loopCount == 1 || (rewound && got == 0) || !decoder->Seek(0)) {
+            break;
+        }
+        if (s->loopCount > 1) {
+            s->loopCount--;
+        }
+        rewound = true;
+    }
+    s->bufferFrames = kept + decoded;
+    return decoded > 0;
+}
+
+// The gains of a 2D voice, Miles' curves: volume is perceptual (a 10/6 power makes it linear), and the pan law is
+// a 0.3 power that leaves a centred sound at 0.81 in both channels.
+void Gains2D(HSAMPLE s, float* left, float* right) {
+    float volume = powf(s->volume, 10.0f / 6.0f);
+    if (s->pan == 0.5f) {
+        *left = *right = volume * 0.812252196f;
+    } else {
+        *left = volume * powf(1.0f - s->pan, 0.3f);
+        *right = volume * powf(s->pan, 0.3f);
+    }
+}
+
+// The gains and pitch factor of a positioned voice: Miles' default falloff (full volume inside the minimum
+// distance, inverse distance beyond it, silent past the maximum), the DirectSound cone, constant-power panning by
+// how far to the listener's right the sound is, and doppler shift from the sound's velocity (the game never gives
+// the listener one).
+void Gains3D(_DIG_DRIVER* dig, HSAMPLE s, float* left, float* right, float* pitch) {
+    Vec3 toSound = Sub(s->position, dig->listenerPosition);
+    float distance = Normalise(&toSound);
+
+    float volume = powf(s->volume, 10.0f / 6.0f);
+    if (distance > s->maxDistance && State().preferences[DIG_3D_MUTE_AT_MAX] != 0) {
+        volume = 0.0f;
+    } else if (distance > s->minDistance) {
+        float beyond = (distance < s->maxDistance ? distance : s->maxDistance) - s->minDistance;
+        volume *= s->minDistance / (s->minDistance + dig->rolloffFactor * beyond);
+    }
+
+    if (s->coneInner < 360.0f && distance > 1e-6f) {
+        Vec3 face = s->face;
+        Normalise(&face);
+        float cosine = -Dot(face, toSound);
+        float angle = acosf(cosine < -1.0f ? -1.0f : cosine > 1.0f ? 1.0f : cosine) * (180.0f / PI);
+        float inner = s->coneInner * 0.5f;
+        float outer = s->coneOuter * 0.5f;
+        if (angle >= outer) {
+            volume *= s->coneOuterVolume;
+        } else if (angle > inner) {
+            float t = (angle - inner) / (outer - inner);
+            volume *= 1.0f + t * (s->coneOuterVolume - 1.0f);
+        }
+    }
+
+    // Miles' axes are left-handed: with y up and z ahead, up x face points right.
+    Vec3 rightAxis = Cross(dig->listenerUp, dig->listenerFace);
+    Normalise(&rightAxis);
+    float side = distance > 1e-6f ? Dot(toSound, rightAxis) : 0.0f;
+    float angle = (0.5f + 0.5f * side) * (PI * 0.5f);
+    *left = volume * cosf(angle);
+    *right = volume * sinf(angle);
+
+    // Positive when the sound moves towards the listener.
+    float approach = -Dot(s->velocity, toSound) * 1000.0f * dig->distanceFactor * dig->dopplerFactor;
+    float limit = SPEED_OF_SOUND * 0.5f;
+    approach = approach < -limit ? -limit : approach > limit ? limit : approach;
+    *pitch = SPEED_OF_SOUND / (SPEED_OF_SOUND - approach);
+}
+
+// Adds the voice's next frames to out. True when the sound reached its end in this block.
+bool MixVoice(_DIG_DRIVER* dig, HSAMPLE s, float* out, int frames) {
+    float left, right;
+    float pitch = 1.0f;
+    if (s->is3D) {
+        Gains3D(dig, s, &left, &right, &pitch);
+    } else {
+        Gains2D(s, &left, &right);
+    }
+    if (!s->gainsSet) {
+        s->gainLeft = left;
+        s->gainRight = right;
+        s->gainsSet = true;
+    }
+    float gainLeft = s->gainLeft;
+    float gainRight = s->gainRight;
+    float leftStep = (left - gainLeft) / frames;
+    float rightStep = (right - gainRight) / frames;
+    s->gainLeft = left;
+    s->gainRight = right;
+
+    double step = s->rate > 0 ? (double)s->rate * pitch / dig->rate : 0.0;
+    bool stereo = s->decoder->channels == 2;
+    for (int i = 0; i < frames; i++) {
+        int index = (int)s->bufferPos;
+        // Interpolating needs the frame after the play head too.
+        while (index + 1 >= s->bufferFrames) {
+            if (!Refill(s)) {
+                return true;
+            }
+            index = (int)s->bufferPos;
+        }
+        float t = (float)(s->bufferPos - index);
+        if (stereo) {
+            const float* f = &s->buffer[(size_t)index * 2];
+            out[i * 2] += (f[0] + (f[2] - f[0]) * t) * gainLeft;
+            out[i * 2 + 1] += (f[1] + (f[3] - f[1]) * t) * gainRight;
+        } else {
+            const float* f = &s->buffer[index];
+            float value = f[0] + (f[1] - f[0]) * t;
+            out[i * 2] += value * gainLeft;
+            out[i * 2 + 1] += value * gainRight;
+        }
+        gainLeft += leftStep;
+        gainRight += rightStep;
+        s->bufferPos += step;
+    }
+    return false;
+}
+
+void Mix(_DIG_DRIVER* dig, float* out, int frames) {
+    if (frames <= 0) {
+        return;
+    }
+    memset(out, 0, (size_t)frames * 2 * sizeof(float));
+    Miles& m = State();
+    Lock lock(m.mutex);
+    if (m.driver != dig) {
+        return;  // being closed
+    }
+    HSAMPLE ended[MAX_SAMPLES];
+    int endedCount = 0;
+    for (int i = 0; i < MAX_SAMPLES; i++) {
+        HSAMPLE s = &m.samples[i];
+        if (s->status == SMP_PLAYING && s->decoder != NULL && MixVoice(dig, s, out, frames)) {
+            s->status = SMP_DONE;
+            ended[endedCount++] = s;
+        }
+    }
+    for (int i = 0; i < frames * 2; i++) {
+        out[i] = out[i] < -1.0f ? -1.0f : out[i] > 1.0f ? 1.0f : out[i];
+    }
+    dig->mixedFrames += frames;
+    // After the mixing, as a callback may start, end or re-use any voice. Under the lock, as in Miles.
+    for (int i = 0; i < endedCount; i++) {
+        if (ended[i]->status == SMP_DONE && ended[i]->onEnd != NULL) {
+            ended[i]->onEnd(ended[i]);
+        }
+    }
+}
+
+void SDLCALL AudioCallback(void* userdata, SDL_AudioStream* stream, int additionalBytes, int totalBytes) {
+    float block[1024 * 2];
+    int frames = additionalBytes / (int)(2 * sizeof(float));
+    while (frames > 0) {
+        int count = frames < 1024 ? frames : 1024;
+        Mix((_DIG_DRIVER*)userdata, block, count);
+        SDL_PutAudioStreamData(stream, block, count * (int)(2 * sizeof(float)));
+        frames -= count;
+    }
+}
+
+S32 ToMilliseconds(uint64_t frames, int rate) {
+    return rate > 0 ? (S32)(frames * 1000 / (uint64_t)rate) : 0;
+}
+
+}  // namespace
+
+void MilesSetManualMixing(bool manual) {
+    State().manualMixing = manual;
+}
+
+void MilesMixForTest(float* stereoFrames, int frames) {
+    _DIG_DRIVER* dig = State().driver;
+    if (dig != NULL) {
+        Mix(dig, stereoFrames, frames);
+    }
+}
+
+uint64_t MilesMixedFrames() {
+    Lock lock(State().mutex);
+    return State().driver != NULL ? State().driver->mixedFrames : 0;
+}
+
+S32 AILCALL AIL_startup(void) {
+    Lock lock(State().mutex);
+    State().ResetPreferences();
+    return 1;
+}
+
+void AILCALL AIL_shutdown(void) {
+    AIL_close_digital_driver(State().driver);
+}
+
+SINTa AILCALL AIL_set_preference(U32 number, SINTa value) {
+    Lock lock(State().mutex);
+    if (number >= PREFERENCE_COUNT) {
+        return -1;
+    }
+    SINTa old = State().preferences[number];
+    State().preferences[number] = value;
+    return old;
+}
+
+// Nothing is loaded from it: the decoders are built in.
+char* AILCALL AIL_set_redist_directory(char const* dir) {
+    Miles& m = State();
+    Lock lock(m.mutex);
+    snprintf(m.redistDirectory, sizeof(m.redistDirectory), "%s", dir != NULL ? dir : "");
+    return m.redistDirectory;
+}
+
+// The allocator is kept but not used: the game's one reaches through its audio driver object, which is gone by
+// the time the atexit shutdown runs.
+AILMEMALLOCCB AILCALL AIL_mem_use_malloc(AILMEMALLOCCB fn) {
+    Lock lock(State().mutex);
+    AILMEMALLOCCB old = State().alloc;
+    State().alloc = fn;
+    return old;
+}
+
+AILMEMFREECB AILCALL AIL_mem_use_free(AILMEMFREECB fn) {
+    Lock lock(State().mutex);
+    AILMEMFREECB old = State().free;
+    State().free = fn;
+    return old;
+}
+
+HDIGDRIVER AILCALL AIL_open_digital_driver(U32 frequency, S32 bits, S32 channel, U32 flags) {
+    Miles& m = State();
+    if (m.driver != NULL || frequency == 0) {
+        return NULL;
+    }
+    _DIG_DRIVER* dig = new _DIG_DRIVER;
+    dig->rate = (int)frequency;
+    if (!m.manualMixing) {
+        if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) {
+            delete dig;
+            return NULL;
+        }
+        // Whatever the game asks for, the mix is stereo float; SDL converts to what the device takes.
+        SDL_AudioSpec spec = {SDL_AUDIO_F32, 2, (int)frequency};
+        dig->output = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, AudioCallback, dig);
+        if (dig->output == NULL) {
+            SDL_QuitSubSystem(SDL_INIT_AUDIO);
+            delete dig;
+            return NULL;
+        }
+    }
+    {
+        Lock lock(m.mutex);
+        m.driver = dig;
+    }
+    if (dig->output != NULL) {
+        SDL_ResumeAudioStreamDevice(dig->output);
+    }
+    return dig;
+}
+
+void AILCALL AIL_close_digital_driver(HDIGDRIVER dig) {
+    Miles& m = State();
+    {
+        Lock lock(m.mutex);
+        if (dig == NULL || m.driver != dig) {
+            return;
+        }
+        m.driver = NULL;
+        for (int i = 0; i < MAX_SAMPLES; i++) {
+            if (m.samples[i].status != SMP_FREE) {
+                ReleaseSample(&m.samples[i]);
+            }
+        }
+    }
+    // Outside the lock: destroying the stream waits for a running callback, which may be waiting for the lock.
+    // After SDL_Quit (the game's atexit shutdown) SDL has destroyed the stream itself.
+    if (dig->output != NULL && SDL_WasInit(SDL_INIT_AUDIO) != 0) {
+        SDL_DestroyAudioStream(dig->output);
+        SDL_QuitSubSystem(SDL_INIT_AUDIO);
+    }
+    delete dig;
+}
+
+// How long before mixed sound is heard, in ms: what waits in the stream plus two device buffers (the one being
+// played and the one queued behind it), which is as much as SDL can tell.
+S32 AILCALL AIL_digital_latency(HDIGDRIVER dig) {
+    Miles& m = State();
+    SDL_AudioStream* output = NULL;
+    int rate = 0;
+    {
+        Lock lock(m.mutex);
+        if (dig == NULL || m.driver != dig) {
+            return 0;
+        }
+        output = dig->output;
+        rate = dig->rate;
+    }
+    if (output == NULL) {
+        return 0;
+    }
+    double seconds = 0.0;
+    int queuedBytes = SDL_GetAudioStreamQueued(output);
+    if (queuedBytes > 0) {
+        seconds += (double)queuedBytes / (2 * sizeof(float)) / rate;
+    }
+    SDL_AudioSpec deviceSpec;
+    int deviceFrames = 0;
+    if (SDL_GetAudioDeviceFormat(SDL_GetAudioStreamDevice(output), &deviceSpec, &deviceFrames) &&
+        deviceSpec.freq > 0) {
+        seconds += 2.0 * deviceFrames / deviceSpec.freq;
+    }
+    return (S32)(seconds * 1000.0 + 0.5);
+}
+
+// The mix is always plain stereo.
+void AILCALL AIL_set_speaker_configuration(HDIGDRIVER dig, MSSVECTOR3D* array, S32 n_channels, F32 falloff_power) {
+}
+
+HSAMPLE AILCALL AIL_allocate_sample_handle(HDIGDRIVER dig) {
+    Lock lock(State().mutex);
+    if (dig == NULL || State().driver != dig) {
+        return NULL;
+    }
+    return AllocateSample();
+}
+
+void AILCALL AIL_release_sample_handle(HSAMPLE S) {
+    Lock lock(State().mutex);
+    if (IsLive(S)) {
+        ReleaseSample(S);
+    }
+}
+
+// The format does not matter: a sample plays in the format of the file it is given.
+S32 AILCALL AIL_init_sample(HSAMPLE S, S32 format) {
+    Lock lock(State().mutex);
+    if (!IsLive(S)) {
+        return 0;
+    }
+    InitSample(S);
+    return 1;
+}
+
+S32 AILCALL AIL_set_named_sample_file(HSAMPLE S, C8 const* file_type_suffix, void const* file_image, U32 file_size,
+                                      S32 block) {
+    Lock lock(State().mutex);
+    if (!IsLive(S)) {
+        return 0;
+    }
+    InitSample(S);
+    // The decoder is picked by what the image is, not by the suffix.
+    S->decoder = OpenMemoryDecoder(file_image, file_size);
+    if (S->decoder == NULL) {
+        return 0;
+    }
+    S->rate = S->decoder->rate;
+    return 1;
+}
+
+S32 AILCALL AIL_set_sample_file(HSAMPLE S, void const* file_image, S32 block) {
+    return AIL_set_named_sample_file(S, ".wav", file_image, 0, block);
+}
+
+void AILCALL AIL_start_sample(HSAMPLE S) {
+    Lock lock(State().mutex);
+    if (!IsLive(S) || S->decoder == NULL) {
+        return;
+    }
+    SeekSample(S, 0);
+    S->gainsSet = false;
+    S->status = SMP_PLAYING;
+}
+
+void AILCALL AIL_stop_sample(HSAMPLE S) {
+    Lock lock(State().mutex);
+    if (IsLive(S) && S->status == SMP_PLAYING) {
+        S->status = SMP_STOPPED;
+    }
+}
+
+// Miles also restarts a finished sample from where it stopped, which is its end: it would end again at once and
+// call the end callback a second time. A finished sample is left alone here.
+void AILCALL AIL_resume_sample(HSAMPLE S) {
+    Lock lock(State().mutex);
+    if (IsLive(S) && S->status == SMP_STOPPED) {
+        S->gainsSet = false;
+        S->status = SMP_PLAYING;
+    }
+}
+
+void AILCALL AIL_end_sample(HSAMPLE S) {
+    Lock lock(State().mutex);
+    if (!IsLive(S) || S->status == SMP_DONE) {
+        return;
+    }
+    S->status = SMP_DONE;
+    if (S->onEnd != NULL) {
+        S->onEnd(S);
+    }
+}
+
+U32 AILCALL AIL_sample_status(HSAMPLE S) {
+    Lock lock(State().mutex);
+    return IsLive(S) ? S->status : SMP_FREE;
+}
+
+void AILCALL AIL_set_sample_volume_pan(HSAMPLE S, F32 volume, F32 pan) {
+    Lock lock(State().mutex);
+    if (IsLive(S)) {
+        S->volume = volume < 0.0f ? 0.0f : volume;
+        S->pan = pan < 0.0f ? 0.0f : pan > 1.0f ? 1.0f : pan;
+    }
+}
+
+void AILCALL AIL_sample_volume_pan(HSAMPLE S, F32* volume, F32* pan) {
+    Lock lock(State().mutex);
+    if (!IsLive(S)) {
+        return;
+    }
+    if (volume != NULL) {
+        *volume = S->volume;
+    }
+    if (pan != NULL) {
+        *pan = S->pan;
+    }
+}
+
+void AILCALL AIL_set_sample_playback_rate(HSAMPLE S, S32 playback_rate) {
+    Lock lock(State().mutex);
+    if (IsLive(S) && playback_rate > 0) {
+        S->rate = playback_rate;
+    }
+}
+
+S32 AILCALL AIL_sample_playback_rate(HSAMPLE S) {
+    Lock lock(State().mutex);
+    return IsLive(S) ? S->rate : 0;
+}
+
+void AILCALL AIL_set_sample_loop_count(HSAMPLE S, S32 loop_count) {
+    Lock lock(State().mutex);
+    if (IsLive(S)) {
+        S->loopCount = loop_count;
+    }
+}
+
+S32 AILCALL AIL_sample_loop_count(HSAMPLE S) {
+    Lock lock(State().mutex);
+    return IsLive(S) ? S->loopCount : -1;
+}
+
+void AILCALL AIL_set_sample_position(HSAMPLE S, U32 pos) {
+    Lock lock(State().mutex);
+    if (IsLive(S) && S->decoder != NULL) {
+        SeekSample(S, S->decoder->ByteToFrame(pos));
+    }
+}
+
+U32 AILCALL AIL_sample_position(HSAMPLE S) {
+    Lock lock(State().mutex);
+    return IsLive(S) && S->decoder != NULL ? S->decoder->FrameToByte(PlayedFrame(S)) : 0;
+}
+
+// As in Miles, the times are at the sample's current playback rate.
+void AILCALL AIL_sample_ms_position(HSAMPLE S, S32* total_milliseconds, S32* current_milliseconds) {
+    Lock lock(State().mutex);
+    if (!IsLive(S) || S->decoder == NULL) {
+        return;
+    }
+    if (total_milliseconds != NULL) {
+        *total_milliseconds = ToMilliseconds(S->decoder->totalFrames, S->rate);
+    }
+    if (current_milliseconds != NULL) {
+        *current_milliseconds = ToMilliseconds(PlayedFrame(S), S->rate);
+    }
+}
+
+AILSAMPLECB AILCALL AIL_register_EOS_callback(HSAMPLE S, AILSAMPLECB EOS) {
+    Lock lock(State().mutex);
+    if (!IsLive(S)) {
+        return NULL;
+    }
+    AILSAMPLECB old = S->onEnd;
+    S->onEnd = EOS;
+    return old;
+}
+
+S32 AILCALL AIL_WAV_info(void const* WAV_image, AILSOUNDINFO* info) {
+    WavInfo wav;
+    if (info == NULL || !ReadWavInfo(WAV_image, &wav)) {
+        return 0;
+    }
+    info->format = wav.format;
+    info->data_ptr = wav.data;
+    info->data_len = wav.dataBytes;
+    info->rate = wav.rate;
+    info->bits = wav.bits;
+    info->channels = wav.channels;
+    info->channel_mask = wav.channelMask;
+    info->samples = wav.frames;
+    info->block_size = wav.blockBytes;
+    info->initial_ptr = wav.data;
+    return 1;
+}
+
+// A stream is a sample of the driver's pool whose decoder reads the file as it plays, so the mixer does the
+// streaming and there is nothing to service. Taking a pool sample matters: the game counts how many streams open
+// while the pool is full to split the pool between its voice kinds.
+HSTREAM AILCALL AIL_open_stream(HDIGDRIVER dig, char const* filename, S32 stream_mem) {
+    Lock lock(State().mutex);
+    if (dig == NULL || State().driver != dig || filename == NULL) {
+        return NULL;
+    }
+    HSAMPLE sample = AllocateSample();
+    if (sample == NULL) {
+        return NULL;
+    }
+    sample->decoder = OpenFileDecoder(filename);
+    if (sample->decoder == NULL) {
+        ReleaseSample(sample);
+        return NULL;
+    }
+    sample->rate = sample->decoder->rate;
+    _STREAM* stream = new _STREAM;
+    stream->sample = sample;
+    stream->started = false;
+    stream->pausedWhilePlaying = false;
+    return stream;
+}
+
+void AILCALL AIL_close_stream(HSTREAM stream) {
+    Lock lock(State().mutex);
+    if (stream == NULL) {
+        return;
+    }
+    // The driver may have been closed first, which released every sample.
+    if (IsLive(stream->sample)) {
+        ReleaseSample(stream->sample);
+    }
+    delete stream;
+}
+
+HSAMPLE AILCALL AIL_stream_sample_handle(HSTREAM stream) {
+    return stream != NULL ? stream->sample : NULL;
+}
+
+S32 AILCALL AIL_service_stream(HSTREAM stream, S32 fillup) {
+    return stream != NULL ? 0 : -1;
+}
+
+void AILCALL AIL_start_stream(HSTREAM stream) {
+    Lock lock(State().mutex);
+    if (stream == NULL) {
+        return;
+    }
+    AIL_start_sample(stream->sample);
+    stream->started = true;
+    stream->pausedWhilePlaying = false;
+}
+
+// Unpausing a stream that was never started starts it, as in Miles.
+void AILCALL AIL_pause_stream(HSTREAM stream, S32 onoff) {
+    Lock lock(State().mutex);
+    if (stream == NULL) {
+        return;
+    }
+    if (onoff) {
+        if (AIL_sample_status(stream->sample) == SMP_PLAYING) {
+            AIL_stop_sample(stream->sample);
+            stream->pausedWhilePlaying = true;
+        }
+    } else if (!stream->started) {
+        AIL_start_stream(stream);
+    } else if (stream->pausedWhilePlaying) {
+        AIL_resume_sample(stream->sample);
+        stream->pausedWhilePlaying = false;
+    }
+}
+
+// SMP_STOPPED until it is started, not the SMP_DONE of its fresh sample: the game polls for SMP_DONE to tell that
+// a stream has played out.
+S32 AILCALL AIL_stream_status(HSTREAM stream) {
+    Lock lock(State().mutex);
+    if (stream == NULL) {
+        return -1;
+    }
+    return stream->started ? (S32)AIL_sample_status(stream->sample) : SMP_STOPPED;
+}
+
+void AILCALL AIL_set_stream_loop_count(HSTREAM stream, S32 count) {
+    if (stream != NULL) {
+        AIL_set_sample_loop_count(stream->sample, count);
+    }
+}
+
+S32 AILCALL AIL_stream_loop_count(HSTREAM stream) {
+    return stream != NULL ? AIL_sample_loop_count(stream->sample) : -1;
+}
+
+// A stream's times are at the file's own rate, whatever its sample's playback rate is (Miles does the same).
+void AILCALL AIL_set_stream_ms_position(HSTREAM S, S32 milliseconds) {
+    Lock lock(State().mutex);
+    if (S == NULL || !IsLive(S->sample) || milliseconds < 0) {
+        return;
+    }
+    SeekSample(S->sample, (uint64_t)milliseconds * S->sample->decoder->rate / 1000);
+}
+
+void AILCALL AIL_stream_ms_position(HSTREAM S, S32* total_milliseconds, S32* current_milliseconds) {
+    Lock lock(State().mutex);
+    if (S == NULL || !IsLive(S->sample)) {
+        return;
+    }
+    Decoder* decoder = S->sample->decoder;
+    if (total_milliseconds != NULL) {
+        // Never 0: the game takes a position modulo this.
+        S32 total = ToMilliseconds(decoder->totalFrames, decoder->rate);
+        *total_milliseconds = total > 0 ? total : 1;
+    }
+    if (current_milliseconds != NULL) {
+        *current_milliseconds = ToMilliseconds(PlayedFrame(S->sample), decoder->rate);
+    }
+}
+
+void AILCALL AIL_set_3D_distance_factor(HDIGDRIVER dig, F32 factor) {
+    Lock lock(State().mutex);
+    if (dig != NULL && State().driver == dig) {
+        dig->distanceFactor = factor;
+    }
+}
+
+void AILCALL AIL_set_3D_rolloff_factor(HDIGDRIVER dig, F32 factor) {
+    Lock lock(State().mutex);
+    if (dig != NULL && State().driver == dig) {
+        dig->rolloffFactor = factor;
+    }
+}
+
+void AILCALL AIL_set_3D_doppler_factor(HDIGDRIVER dig, F32 factor) {
+    Lock lock(State().mutex);
+    if (dig != NULL && State().driver == dig) {
+        dig->dopplerFactor = factor;
+    }
+}
+
+void AILCALL AIL_set_listener_3D_position(HDIGDRIVER dig, F32 X, F32 Y, F32 Z) {
+    Lock lock(State().mutex);
+    if (dig != NULL && State().driver == dig) {
+        dig->listenerPosition = {X, Y, Z};
+    }
+}
+
+void AILCALL AIL_set_listener_3D_orientation(HDIGDRIVER dig, F32 X_face, F32 Y_face, F32 Z_face, F32 X_up, F32 Y_up,
+                                             F32 Z_up) {
+    Lock lock(State().mutex);
+    if (dig != NULL && State().driver == dig) {
+        dig->listenerFace = {X_face, Y_face, Z_face};
+        dig->listenerUp = {X_up, Y_up, Z_up};
+    }
+}
+
+void AILCALL AIL_set_sample_3D_position(HSAMPLE obj, F32 X, F32 Y, F32 Z) {
+    Lock lock(State().mutex);
+    if (IsLive(obj)) {
+        obj->is3D = true;
+        obj->position = {X, Y, Z};
+    }
+}
+
+void AILCALL AIL_set_sample_3D_velocity_vector(HSAMPLE obj, F32 dX_per_ms, F32 dY_per_ms, F32 dZ_per_ms) {
+    Lock lock(State().mutex);
+    if (IsLive(obj)) {
+        obj->velocity = {dX_per_ms, dY_per_ms, dZ_per_ms};
+    }
+}
+
+void AILCALL AIL_set_sample_3D_orientation(HSAMPLE obj, F32 X_face, F32 Y_face, F32 Z_face, F32 X_up, F32 Y_up,
+                                           F32 Z_up) {
+    Lock lock(State().mutex);
+    if (IsLive(obj)) {
+        obj->face = {X_face, Y_face, Z_face};
+        obj->up = {X_up, Y_up, Z_up};
+    }
+}
+
+void AILCALL AIL_set_sample_3D_distances(HSAMPLE S, F32 max_dist, F32 min_dist, S32 auto_3D_wet_atten) {
+    Lock lock(State().mutex);
+    if (IsLive(S)) {
+        S->maxDistance = max_dist;
+        S->minDistance = min_dist > 1e-6f ? min_dist : 1e-6f;
+    }
+}
+
+void AILCALL AIL_set_sample_3D_cone(HSAMPLE S, F32 inner_angle, F32 outer_angle, F32 outer_volume_level) {
+    Lock lock(State().mutex);
+    if (IsLive(S)) {
+        S->coneInner = inner_angle;
+        S->coneOuter = outer_angle > inner_angle ? outer_angle : inner_angle;
+        S->coneOuterVolume = outer_volume_level;
+    }
+}

@@ -45,6 +45,7 @@
 #include "platform/Gamepad.h"
 #include "render/TimedEffects.h"
 #include "render/Widescreen.h"
+#include "input/Input.h"
 #endif
 
 // Scene fades (render/TimedEffects.h), where the original cuts; vanilla cuts. Going from the card into a scene: the
