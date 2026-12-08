@@ -15,8 +15,6 @@ extern "C" {
 #define _strcmpi strcasecmp
 #define _stat stat
 #define _fstat fstat
-#define _vsnprintf vsnprintf
-#define _snprintf snprintf
 #define _isnan isnan
 #define _finite isfinite
 #define _MAX_PATH 260
@@ -82,6 +80,21 @@ int PiratesSwprintf(wchar_t* buffer, const wchar_t* format, ...);
 #define iswdigit PiratesIswdigit
 #define vswprintf PiratesVswprintf
 #define swprintf PiratesSwprintf
+
+// printf as Microsoft's: "%S", "%ls" and "%C" take 16-bit wide text, "%I64d" is 64-bit, and the underscore forms
+// return -1 when the text does not fit.
+int PiratesVsnprintf(char* buffer, size_t size, const char* format, va_list args);
+int PiratesSnprintf(char* buffer, size_t size, const char* format, ...);
+int PiratesVsprintf(char* buffer, const char* format, va_list args);
+int PiratesSprintf(char* buffer, const char* format, ...);
+int PiratesVsnprintfMs(char* buffer, size_t size, const char* format, va_list args);
+int PiratesSnprintfMs(char* buffer, size_t size, const char* format, ...);
+#define vsnprintf PiratesVsnprintf
+#define snprintf PiratesSnprintf
+#define vsprintf PiratesVsprintf
+#define sprintf PiratesSprintf
+#define _vsnprintf PiratesVsnprintfMs
+#define _snprintf PiratesSnprintfMs
 
 // Files by Windows path: backslashes, any letter case, drive-relative to the game's folder.
 // -> the path as it is on disk (in a static per-thread buffer), or the lower-cased guess when nothing matches.

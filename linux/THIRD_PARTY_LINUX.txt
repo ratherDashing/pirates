@@ -1,0 +1,31 @@
+Third-party components in the Linux build
+=========================================
+
+DXVK 3.1.1, built natively (lib/libdxvk_d3d9.so.0: Direct3D 9 on Vulkan)
+    https://github.com/doitsujin/dxvk            zlib/libpng licence
+
+SDL 3.4.22 (lib/libSDL3.so.0: the window, input, sound output, controllers)
+    https://github.com/libsdl-org/SDL            zlib licence
+
+Wine 11.0, parts of d3dx9_36 and d3dcompiler_43 (linked in: D3DX 9, the shader assembler)
+    https://www.winehq.org                       LGPL 2.1 or later (COPYING.LGPL-2.1.txt)
+    The changed sources are in the project's repository under linux/d3dx/wine, each change marked.
+
+vkd3d 2.2, libvkd3d-shader (linked in: the HLSL compiler)
+    https://gitlab.winehq.org/wine/vkd3d         LGPL 2.1 or later
+
+FFmpeg 7.1.1, the Bink decoders and demuxer only (linked in: the movies)
+    https://ffmpeg.org                           LGPL 2.1 or later
+
+dr_wav, dr_mp3 by David Reid (linked in: sound decoding)
+    https://github.com/mackron/dr_libs           public domain / MIT-0
+
+The LGPL parts are linked statically; the whole program builds from the public repository
+(https://github.com/Pannoniae/pirates, linux/), which is how to relink it against changed versions of them.
+
+Gamebryo (Emergent Game Technologies) is linked in, as in the Windows build. Miles Sound System and Bink Video
+(RAD Game Tools) are not used on Linux: linux/miles and linux/bink are this project's own code behind the
+same function names.
+
+Sid Meier's Pirates! is the property of Firaxis Games and 2K. This is an unofficial fan project, not affiliated
+with or endorsed by them. It contains none of the game's data: you need your own copy of the game to play.

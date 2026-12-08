@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Pirates64
+Comment=Sid Meier's Pirates! (2004), 64-bit rebuild
+Exec=AppRun
+Icon=pirates64
+Categories=Game;
+Terminal=false

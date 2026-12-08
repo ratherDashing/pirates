@@ -1,0 +1,172 @@
+diff --git a/a/CoreLibs/NiDX9Renderer/NiD3DSCM_Pixel.h b/b/CoreLibs/NiDX9Renderer/NiD3DSCM_Pixel.h
+index 53ba5ae..d82b049 100644
+--- a/a/CoreLibs/NiDX9Renderer/NiD3DSCM_Pixel.h
++++ b/b/CoreLibs/NiDX9Renderer/NiD3DSCM_Pixel.h
+@@ -64,7 +64,7 @@ public:
+ protected:
+     virtual NiD3DError SetupPredefinedEntry(
+         NiD3DShaderConstantMapEntry* pkEntry);
+-    virtual NiD3DError NiD3DSCM_Pixel::SetDefinedConstant(
++    virtual NiD3DError SetDefinedConstant(
+         NiD3DShaderProgram* pkShaderProgram, 
+         NiD3DShaderConstantMapEntry* pkEntry, NiGeometry* pkGeometry, 
+         const NiSkinInstance* pkSkin, 
+diff --git a/a/CoreLibs/NiDX9Renderer/NiRendererExtraData.cpp b/b/CoreLibs/NiDX9Renderer/NiRendererExtraData.cpp
+index e159eca..062bc66 100644
+--- a/a/CoreLibs/NiDX9Renderer/NiRendererExtraData.cpp
++++ b/b/CoreLibs/NiDX9Renderer/NiRendererExtraData.cpp
+@@ -248,10 +248,10 @@ unsigned char* NiRendererExtraData::GetDataStreamData(
+ {
+     //  Validity check
+     if (uiStreamIndex >= m_uiDataStreamCount)
+-        return false;
++        return NULL;
+ 
+     if (m_pkDataStreamEntries == 0)
+-        return false;
++        return NULL;
+ 
+     NiREDDataStream* pkDataStream = 
+         &m_pkDataStreamEntries[uiStreamIndex];
+diff --git a/a/CoreLibs/NiMain/NiDevImageConverter.cpp b/b/CoreLibs/NiMain/NiDevImageConverter.cpp
+index 601a02f..086ac41 100644
+--- a/a/CoreLibs/NiMain/NiDevImageConverter.cpp
++++ b/b/CoreLibs/NiMain/NiDevImageConverter.cpp
+@@ -163,7 +163,7 @@ NiPixelData* NiDevImageConverter::ReadImageFile(const char* pcFilename,
+             if ((!pkIstr) || (!(*pkIstr)))
+             {
+                 delete pkIstr;
+-                return false;
++                return NULL;
+             }
+ 
+             NiPixelData* pkDest = pkReader->ReadFile(*pkIstr, pkOptDest);
+diff --git a/a/CoreLibs/NiMain/NiImageConverter.cpp b/b/CoreLibs/NiMain/NiImageConverter.cpp
+index 9135e8b..d122a07 100644
+--- a/a/CoreLibs/NiMain/NiImageConverter.cpp
++++ b/b/CoreLibs/NiMain/NiImageConverter.cpp
+@@ -97,7 +97,7 @@ NiPixelData* NiImageConverter::ReadImageFile(const char* pcFilename,
+         if ((!kIst) || (!(*kIst)))
+         {
+             delete kIst;
+-            return false;
++            return NULL;
+         }
+         NiPixelData* pkDest = m_kReader.ReadFile(*kIst, pkOptDest);
+ 
+diff --git a/a/CoreLibs/NiMain/NiSGIReader.cpp b/b/CoreLibs/NiMain/NiSGIReader.cpp
+index 07ed4c2..00c9530 100644
+--- a/a/CoreLibs/NiMain/NiSGIReader.cpp
++++ b/b/CoreLibs/NiMain/NiSGIReader.cpp
+@@ -279,7 +279,7 @@ NiPixelData* NiSGIReader::ReadFile(NiFile &kIst, NiPixelData* pkOptDest)
+         if (pulSGIStartTable == NULL)
+         {
+             m_kReadCriticalSection.Unlock();
+-            return false;
++            return NULL;
+         }
+ 
+         unsigned long* pulPtr = pulSGIStartTable;
+diff --git a/a/CoreLibs/NiMain/NiTAbstractPoolAllocator.h b/b/CoreLibs/NiMain/NiTAbstractPoolAllocator.h
+index 3767667..9796e2c 100644
+--- a/a/CoreLibs/NiMain/NiTAbstractPoolAllocator.h
++++ b/b/CoreLibs/NiMain/NiTAbstractPoolAllocator.h
+@@ -33,12 +33,12 @@
+         unsigned int NiTAbstractPoolAllocator<T>::ms_uiMaxAllocated = 0;
+ #else
+     #define NiAllocatorDeclareStatics(T, BLOCKSIZE) \
+-        NiTAbstractPoolAllocator<T>::AllocNode* \
++        template<> NiTAbstractPoolAllocator<T>::AllocNode* \
+             NiTAbstractPoolAllocator<T>::ms_pkBlockHeader = NULL; \
+-        NiTAbstractPoolAllocator<T>::AllocNode* \
++        template<> NiTAbstractPoolAllocator<T>::AllocNode* \
+             NiTAbstractPoolAllocator<T>::ms_pkFreeMem = NULL; \
+-        unsigned int NiTAbstractPoolAllocator<T>::ms_uiBlockSize = BLOCKSIZE; \
+-        NiCriticalSection NiTAbstractPoolAllocator<T>::ms_kCriticalSection;
++        template<> unsigned int NiTAbstractPoolAllocator<T>::ms_uiBlockSize = BLOCKSIZE; \
++        template<> NiCriticalSection NiTAbstractPoolAllocator<T>::ms_kCriticalSection{};
+ #endif
+ 
+ #define NiAllocatorSetBlockSize(T, BLOCKSIZE) \
+diff --git a/a/CoreLibs/NiMain/NiTGAReader.cpp b/b/CoreLibs/NiMain/NiTGAReader.cpp
+index 8156236..63cfe08 100644
+--- a/a/CoreLibs/NiMain/NiTGAReader.cpp
++++ b/b/CoreLibs/NiMain/NiTGAReader.cpp
+@@ -557,7 +557,7 @@ NiPixelData* NiTGAReader::ReadFile(NiFile &kIst, NiPixelData* pkOptDest)
+     if (!ReadHeader(kIst, uiW, uiH, kFmt, bMipmap))
+     {
+         m_kReadCriticalSection.Unlock();
+-        return false;
++        return NULL;
+     }
+ 
+     unsigned int uiRowSize = m_uiBytesPerPixel * m_usWidth;
+diff --git a/a/ToolLibs/D3DShaderLibs/NiBinaryShaderLib/NSBConstantMap.cpp b/b/ToolLibs/D3DShaderLibs/NiBinaryShaderLib/NSBConstantMap.cpp
+index 286e78f..c2ccb66 100644
+--- a/a/ToolLibs/D3DShaderLibs/NiBinaryShaderLib/NSBConstantMap.cpp
++++ b/b/ToolLibs/D3DShaderLibs/NiBinaryShaderLib/NSBConstantMap.cpp
+@@ -310,7 +310,7 @@ NSBConstantMap::NSBCM_Entry* NSBConstantMap::GetPlatformEntryByKey(
+     NiTPointerList<NSBCM_Entry*>* pkEntryList = 0;
+ 
+     if (!GetPlatformListPointers(ePlatform, pkIter, pkEntryList))
+-        return false;
++        return NULL;
+ 
+     *pkIter = pkEntryList->GetHeadPos();
+     while (*pkIter)
+diff --git a/a/ToolLibs/D3DShaderLibs/NiD3DXEffectShaderLib/NiD3DXEffectStateManager.cpp b/b/ToolLibs/D3DShaderLibs/NiD3DXEffectShaderLib/NiD3DXEffectStateManager.cpp
+index 781bf68..1b249da 100644
+--- a/a/ToolLibs/D3DShaderLibs/NiD3DXEffectShaderLib/NiD3DXEffectStateManager.cpp
++++ b/b/ToolLibs/D3DShaderLibs/NiD3DXEffectShaderLib/NiD3DXEffectStateManager.cpp
+@@ -20,7 +20,7 @@
+ #include "NiD3DXEffectStateManager.h"
+ #include <NiD3DPass.h>
+ 
+-const GUID IID_NiD3DXEffectStateManager; 
++const GUID IID_NiD3DXEffectStateManager = {}; 
+ NiD3DXEffectStateManager* NiD3DXEffectStateManager::ms_pkManager = NULL;
+ 
+ //---------------------------------------------------------------------------
+diff --git a/a/ToolLibs/D3DShaderLibs/NiD3DXEffectShaderLib/NiD3DXEffectStateManager.h b/b/ToolLibs/D3DShaderLibs/NiD3DXEffectShaderLib/NiD3DXEffectStateManager.h
+index 5d19bc0..c61fdc2 100644
+--- a/a/ToolLibs/D3DShaderLibs/NiD3DXEffectShaderLib/NiD3DXEffectStateManager.h
++++ b/b/ToolLibs/D3DShaderLibs/NiD3DXEffectShaderLib/NiD3DXEffectStateManager.h
+@@ -95,7 +95,7 @@ protected:
+ 
+     int m_iLastTextureStage;
+ 
+-    long m_lRefCount;
++    LONG m_lRefCount;
+ 
+     NiD3DRenderState* m_pkRenderStateManager;
+     LPDIRECT3DDEVICE9 m_pkDevice;
+diff --git a/a/ToolLibs/D3DShaderLibs/NiD3DXEffectShaderLib/Win32/NiD3DXEffectParser_DX9.cpp b/b/ToolLibs/D3DShaderLibs/NiD3DXEffectShaderLib/Win32/NiD3DXEffectParser_DX9.cpp
+index eb159f4..e9494ee 100644
+--- a/a/ToolLibs/D3DShaderLibs/NiD3DXEffectShaderLib/Win32/NiD3DXEffectParser_DX9.cpp
++++ b/b/ToolLibs/D3DShaderLibs/NiD3DXEffectShaderLib/Win32/NiD3DXEffectParser_DX9.cpp
+@@ -11,6 +11,7 @@
+ // Numerical Design Limited, Chapel Hill, North Carolina 27514
+ // http://www.ndl.com
+ 
++#include <windows.h>
+ #include <D3D9.h>
+ #include <D3DX9.h>
+ #include <NiRTLib.h>
+@@ -133,7 +134,7 @@ NiD3DXEffectParameterDesc* NiD3DXEffectParser::GetParameterDesc(
+             {
+                 // Can currently only handle float matrices
+                 if (eType != D3DXPT_FLOAT)
+-                    return false;
++                    return NULL;
+ 
+                 NiD3DXEffectParameterMatrixDesc* pkMatrixDesc = 
+                     NiD3DXEffectParameterDesc::GetMatrixDesc();
+@@ -167,7 +168,7 @@ NiD3DXEffectParameterDesc* NiD3DXEffectParser::GetParameterDesc(
+             {
+                 // Can currently only handle float vectors/colors
+                 if (eType != D3DXPT_FLOAT)
+-                    return false;
++                    return NULL;
+ 
+                 NiD3DXEffectParameterVectorDesc* pkVectorDesc = 
+                     NiD3DXEffectParameterDesc::GetVectorDesc();

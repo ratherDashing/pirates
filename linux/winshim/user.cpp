@@ -12,6 +12,7 @@
 #include <shellscalingapi.h>
 
 static SDL_Window* s_window;
+static SDL_Window* s_destroyedWindow;
 static WNDPROC s_windowProc;
 static DWORD s_windowStyle;
 static DWORD s_windowExStyle;
@@ -651,12 +652,22 @@ BOOL WINAPI DestroyWindow(HWND window) {
     if (s_windowProc != NULL) {
         s_windowProc(window, WM_DESTROY, 0, 0);
     }
+    // The game destroys its window before it releases Direct3D, and DXVK's swap chain still needs the window's
+    // connection to the display then. So the window only goes out of sight here; main() destroys it at the end.
     SDL_RemoveEventWatch(WatchEvent, NULL);
-    SDL_DestroyWindow(s_window);
+    SDL_HideWindow(s_window);
+    s_destroyedWindow = s_window;
     s_window = NULL;
     std::lock_guard<std::mutex> lock(s_queueLock);
     s_queue.clear();
     return TRUE;
+}
+
+void DestroyHiddenWindow() {
+    if (s_destroyedWindow != NULL) {
+        SDL_DestroyWindow(s_destroyedWindow);
+        s_destroyedWindow = NULL;
+    }
 }
 
 BOOL WINAPI ShowWindow(HWND, INT command) {

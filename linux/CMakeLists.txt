@@ -21,6 +21,12 @@ if(NOT CMAKE_BUILD_TYPE)
   set(CMAKE_BUILD_TYPE RelWithDebInfo)
 endif()
 
+option(PIRATES_ASAN "Build with AddressSanitizer" OFF)
+if(PIRATES_ASAN)
+  add_compile_options(-fsanitize=address -fno-omit-frame-pointer)
+  add_link_options(-fsanitize=address)
+endif()
+
 # What every translation unit of the game and the engine gets: Windows' types and keywords.
 add_library(win_compat INTERFACE)
 target_include_directories(win_compat INTERFACE

@@ -46,4 +46,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends libjson-perl &&
     && make -j$(nproc) && make install \
     && rm -rf /tmp/vkd3d
 
+# AddressSanitizer's runtime, for -DPIRATES_ASAN=ON.
+RUN apt-get update && apt-get install -y --no-install-recommends libclang-rt-20-dev && rm -rf /var/lib/apt/lists/*
 WORKDIR /work

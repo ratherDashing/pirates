@@ -360,7 +360,12 @@ static void StopGamepadBackend() {
     s_bDisconnectPending = false;
     if (s_bSdlStarted) {
         s_headlessPadId = 0;
+#ifdef PIRATES_LINUX
+        // SDL also has the window here, which Direct3D (DXVK) still draws into: only the controllers stop.
+        SDL_QuitSubSystem(SDL_INIT_GAMEPAD);
+#else
         SDL_Quit();
+#endif
         s_bSdlStarted = false;
     }
 }

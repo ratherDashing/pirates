@@ -1,0 +1,149 @@
+#!/bin/bash
+# Pirates64, the native Linux build. The game runs from a folder of its own in ~/.local/share/pirates64
+# (PIRATES64_HOME overrides), where it writes Config.ini; its data comes from your own copy of Sid Meier's Pirates!.
+#   Sid Meier's Pirates!/   the game's folder: Config.ini, links to the original's Assets and to this build's files
+#   Documents/My Games/Sid Meier's Pirates!/   saved games, Hall of Fame, KeyMap.ini (also linked as saves/)
+set -u
+
+HERE="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")"
+DATA="${PIRATES64_HOME:-${XDG_DATA_HOME:-$HOME/.local/share}/pirates64}"
+GAME="$DATA/Sid Meier's Pirates!"
+SAVES="$DATA/Documents/My Games/Sid Meier's Pirates!"
+GAME_DIR_FILE="$DATA/gamedir"
+
+say() {
+    echo "pirates64: $1" >&2
+    if [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then
+        if command -v zenity >/dev/null; then
+            zenity "--${2:-info}" --title="Pirates64" --width=480 --text="$1" 2>/dev/null
+        elif command -v kdialog >/dev/null; then
+            if [ "${2:-info}" = error ]; then kdialog --title Pirates64 --error "$1"; else kdialog --title Pirates64 --msgbox "$1"; fi
+        fi
+    fi
+}
+
+# Prints the Assets folder of a Pirates! install (whatever its letter case), or fails.
+assets_of() {
+    local dir="$1" assets
+    [ -d "$dir" ] || return 1
+    assets="$(find -L "$dir" -maxdepth 1 -iname assets -type d 2>/dev/null | head -n1)"
+    [ -n "$assets" ] || return 1
+    [ -n "$(find -L "$assets" -maxdepth 1 -iname pak0.fpk 2>/dev/null | head -n1)" ] || return 1
+    echo "$assets"
+}
+
+pick_game_dir() {
+    local text="Choose your Sid Meier's Pirates! folder (the one that holds Pirates!.exe and Assets)"
+    if command -v zenity >/dev/null; then
+        zenity --file-selection --directory --title="$text" 2>/dev/null
+    elif command -v kdialog >/dev/null; then
+        kdialog --title "$text" --getexistingdirectory "$HOME"
+    else
+        return 1
+    fi
+}
+
+# Sets GAME_DATA to a folder holding the original game's Assets.
+find_game_data() {
+    local candidates=() dir
+    candidates+=("$HERE/game-data")
+    [ -n "${PIRATES_GAME_DATA:-}" ] && candidates+=("$PIRATES_GAME_DATA")
+    [ -f "$GAME_DIR_FILE" ] && candidates+=("$(cat "$GAME_DIR_FILE")")
+    [ -n "${APPIMAGE:-}" ] && candidates+=("$(dirname "$APPIMAGE")")
+    candidates+=("$PWD")
+    for dir in "$HOME/.steam/steam" "$HOME/.local/share/Steam" /run/media/*/*/ /run/media/*/; do
+        candidates+=("$dir/steamapps/common/Sid Meier's Pirates!")
+    done
+    candidates+=("$HOME/Games/Sid Meier's Pirates!" "$HOME/Games/Sid Meier's Pirates"
+        "$HOME/Games/Heroic/Sid Meier's Pirates!" "$HOME/GOG Games/Sid Meier's Pirates!")
+    for dir in "${candidates[@]}"; do
+        if assets_of "$dir" >/dev/null; then
+            GAME_DATA="$dir"
+            return 0
+        fi
+    done
+    say "Pirates64 needs the data of your own copy of Sid Meier's Pirates! (GOG, Steam or CD).\n\nChoose the installed game's folder next: the one that holds Pirates!.exe and Assets."
+    while dir="$(pick_game_dir)" && [ -n "$dir" ]; do
+        if assets_of "$dir" >/dev/null; then
+            GAME_DATA="$dir"
+            return 0
+        fi
+        say "Assets/Pak0.FPK was not found in:\n$dir" error
+    done
+    say "No game data. Put this AppImage in your Pirates! folder, or run it with\n  PIRATES_GAME_DATA=/path/to/Pirates  or  --game-dir /path/to/Pirates" error
+    return 1
+}
+
+# The game's folder: links to the original's data and to this build's own files. The links are remade on every
+# start, since an AppImage is mounted somewhere else each time.
+prepare_game_folder() {
+    local custom
+    mkdir -p "$GAME" "$SAVES" || return 1
+    ln -sfn "$(assets_of "$GAME_DATA")" "$GAME/Assets"
+    custom="$(find -L "$GAME_DATA" -maxdepth 1 -iname custom -type d 2>/dev/null | head -n1)"
+    [ -n "$custom" ] && ln -sfn "$custom" "$GAME/custom"
+    ln -sfn "$HERE/share/pirates64/pirates64_assets" "$GAME/pirates64_assets"
+    cp -f "$HERE/share/pirates64/KeyMap_WASD.ini" "$GAME/KeyMap_WASD.ini"
+    ln -sfn "$SAVES" "$DATA/saves"
+    case "$GAME_DATA" in
+        "$HERE"/*) ;;  # inside this AppImage: its mount point changes on every run
+        *) echo "$GAME_DATA" > "$GAME_DIR_FILE" ;;
+    esac
+}
+
+usage() {
+    cat <<USAGE
+Pirates64 (Sid Meier's Pirates! 64-bit rebuild), native Linux build
+
+  $(basename "${APPIMAGE:-$0}") [game options]       play
+  --game-dir DIR       use the Pirates! install in DIR (remembered)
+  --import-saves DIR   copy saves (*.pirates_savegame, champ.ion, KeyMap.ini) from DIR, keeping existing ones
+  --help
+
+Files: $DATA
+  saves/                   saved games, Hall of Fame, KeyMap.ini
+  Sid Meier's Pirates!/    Config.ini (settings)
+Environment: PIRATES_GAME_DATA, PIRATES64_HOME, PIRATES64_DEBUG=1 (the game's debug output on stderr)
+Readme and licences: --readme prints where they are.
+USAGE
+}
+
+mkdir -p "$DATA" || exit 1
+case "${1:-}" in
+    --help|-h)
+        usage
+        exit 0 ;;
+    --readme)
+        ls "$HERE/share/doc/pirates64"
+        echo "in $HERE/share/doc/pirates64 (while this AppImage runs; or extract with --appimage-extract)"
+        exit 0 ;;
+    --game-dir)
+        [ $# -ge 2 ] || { usage; exit 2; }
+        if ! assets_of "$2" >/dev/null; then
+            say "Assets/Pak0.FPK was not found in:\n$2" error
+            exit 1
+        fi
+        export PIRATES_GAME_DATA="$(readlink -f "$2")"
+        rm -f "$GAME_DIR_FILE"
+        shift 2 ;;
+    --import-saves)
+        [ $# -ge 2 ] && [ -d "$2" ] || { usage; exit 2; }
+        mkdir -p "$SAVES"
+        count=0
+        while IFS= read -r -d '' file; do
+            if [ ! -e "$SAVES/$(basename "$file")" ]; then
+                cp "$file" "$SAVES/" && count=$((count + 1))
+            fi
+        done < <(find "$2" -maxdepth 1 -type f \( -iname '*.pirates_savegame' -o -iname 'champ.ion' -o -iname 'KeyMap.ini' \) -print0)
+        echo "pirates64: $count file(s) from $2 are now in $SAVES"
+        exit 0 ;;
+esac
+
+GAME_DATA=
+find_game_data || exit 1
+prepare_game_folder || { say "Could not prepare $GAME" error; exit 1; }
+
+export PIRATES64_DOCUMENTS="$DATA/Documents"
+export LD_LIBRARY_PATH="$HERE/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+cd "$GAME" || exit 1
+exec "$HERE/bin/pirates64" "$@"

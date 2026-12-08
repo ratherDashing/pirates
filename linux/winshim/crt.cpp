@@ -3,6 +3,7 @@
 #include <dirent.h>
 #include <fnmatch.h>
 #include <io.h>
+#include <limits.h>
 #include <malloc.h>
 #include <pthread.h>
 #include <string>
@@ -10,6 +11,12 @@
 #include <unistd.h>
 
 #include "winshim.h"
+
+// The C library's own, for this file: the game's calls go to the Pirates* forms below.
+#undef vsnprintf
+#undef snprintf
+#undef vsprintf
+#undef sprintf
 
 extern std::string g_gameFolder;
 
@@ -678,6 +685,224 @@ extern "C" int PiratesSwprintf(wchar_t* buffer, const wchar_t* format, ...) {
     va_list args;
     va_start(args, format);
     int length = PiratesVswprintf(buffer, format, args);
+    va_end(args);
+    return length;
+}
+
+// ---- printf, Microsoft's dialect
+// Each conversion is handed to glibc on its own with the argument it takes on Windows; wide text (16-bit) is
+// narrowed first.
+
+namespace {
+
+struct Output {
+    char* buffer;
+    size_t size;
+    size_t length;  // what the whole text needs, whether it fitted or not
+
+    void Put(const char* text, size_t count) {
+        for (size_t i = 0; i < count; ++i) {
+            if (length + 1 < size) {
+                buffer[length] = text[i];
+            }
+            ++length;
+        }
+    }
+};
+
+}  // namespace
+
+static int FormatMicrosoft(char* buffer, size_t size, const char* format, va_list args) {
+    Output out = {buffer, size, 0};
+    while (*format != '\0') {
+        if (*format != '%') {
+            out.Put(format++, 1);
+            continue;
+        }
+        const char* start = format++;
+        if (*format == '%') {
+            out.Put(format++, 1);
+            continue;
+        }
+        char spec[64] = "%";
+        size_t length = 1;
+        while (*format != '\0' && strchr("-+ #0123456789.*", *format) != NULL && length < 40) {
+            if (*format == '*') {
+                length += (size_t)snprintf(spec + length, sizeof(spec) - length, "%d", va_arg(args, int));
+                ++format;
+            } else {
+                spec[length++] = *format++;
+            }
+        }
+        spec[length] = '\0';
+        enum { SIZE_Default, SIZE_Short, SIZE_Long, SIZE_LongLong, SIZE_Pointer } width = SIZE_Default;
+        if (*format == 'h') {
+            width = SIZE_Short;
+            format += format[1] == 'h' ? 2 : 1;
+        } else if (*format == 'l') {
+            width = SIZE_Long;
+            ++format;
+            if (*format == 'l') {
+                width = SIZE_LongLong;
+                ++format;
+            }
+        } else if (*format == 'w') {
+            width = SIZE_Long;
+            ++format;
+        } else if (format[0] == 'I' && format[1] == '6' && format[2] == '4') {
+            width = SIZE_LongLong;
+            format += 3;
+        } else if (format[0] == 'I' && format[1] == '3' && format[2] == '2') {
+            format += 3;
+        } else if (*format == 'I' || *format == 'z' || *format == 't' || *format == 'j') {
+            width = SIZE_Pointer;
+            ++format;
+        } else if (*format == 'L') {
+            ++format;
+        }
+        char conversion = *format != '\0' ? *format++ : '\0';
+        char text[1024];
+        int made = 0;
+        switch (conversion) {
+        case 's':
+        case 'S': {
+            bool wide = conversion == 'S' ? width != SIZE_Short : width == SIZE_Long;
+            std::string narrowed;
+            const char* value;
+            if (wide) {
+                const wchar_t* wideText = va_arg(args, const wchar_t*);
+                if (wideText == NULL) {
+                    narrowed = "(null)";
+                } else {
+                    for (; *wideText != 0; ++wideText) {
+                        narrowed += *wideText < 256 ? (char)*wideText : '?';
+                    }
+                }
+                value = narrowed.c_str();
+            } else {
+                value = va_arg(args, const char*);
+                if (value == NULL) {
+                    value = "(null)";
+                }
+            }
+            strcat(spec, "s");
+            int needed = snprintf(NULL, 0, spec, value);
+            if (needed > 0) {
+                std::string formatted((size_t)needed + 1, '\0');
+                snprintf(&formatted[0], formatted.size(), spec, value);
+                out.Put(formatted.data(), (size_t)needed);
+            }
+            continue;
+        }
+        case 'c':
+        case 'C': {
+            int value = va_arg(args, int);
+            strcat(spec, "c");
+            made = snprintf(text, sizeof(text), spec, value < 256 ? value : '?');
+            break;
+        }
+        case 'd':
+        case 'i':
+        case 'u':
+        case 'x':
+        case 'X':
+        case 'o': {
+            size_t end = strlen(spec);
+            if (width == SIZE_LongLong || width == SIZE_Pointer) {
+                snprintf(spec + end, sizeof(spec) - end, "ll%c", conversion);
+                made = snprintf(text, sizeof(text), spec, va_arg(args, long long));
+            } else if (width == SIZE_Short) {
+                snprintf(spec + end, sizeof(spec) - end, "h%c", conversion);
+                made = snprintf(text, sizeof(text), spec, va_arg(args, int));
+            } else {
+                // "%ld" is 32-bit on Windows, as the argument the game passes is.
+                snprintf(spec + end, sizeof(spec) - end, "%c", conversion);
+                made = snprintf(text, sizeof(text), spec, va_arg(args, int));
+            }
+            break;
+        }
+        case 'e':
+        case 'E':
+        case 'f':
+        case 'F':
+        case 'g':
+        case 'G':
+        case 'a':
+        case 'A': {
+            size_t end = strlen(spec);
+            snprintf(spec + end, sizeof(spec) - end, "%c", conversion);
+            made = snprintf(text, sizeof(text), spec, va_arg(args, double));
+            break;
+        }
+        case 'p':
+            // Microsoft prints pointers as upper-case hexadecimal digits without "0x".
+            made = snprintf(text, sizeof(text), "%016llX", (unsigned long long)(uintptr_t)va_arg(args, void*));
+            break;
+        case 'n':
+            *va_arg(args, int*) = (int)out.length;
+            continue;
+        default:
+            // Not a conversion: the text as written.
+            out.Put(start, (size_t)(format - start));
+            continue;
+        }
+        if (made > 0) {
+            out.Put(text, (size_t)made < sizeof(text) ? (size_t)made : sizeof(text) - 1);
+        }
+    }
+    if (size > 0) {
+        buffer[out.length < size ? out.length : size - 1] = '\0';
+    }
+    return (int)out.length;
+}
+
+extern "C" int PiratesVsnprintf(char* buffer, size_t size, const char* format, va_list args) {
+    return FormatMicrosoft(buffer, size, format, args);
+}
+
+extern "C" int PiratesSnprintf(char* buffer, size_t size, const char* format, ...) {
+    va_list args;
+    va_start(args, format);
+    int length = FormatMicrosoft(buffer, size, format, args);
+    va_end(args);
+    return length;
+}
+
+extern "C" int PiratesVsprintf(char* buffer, const char* format, va_list args) {
+    return FormatMicrosoft(buffer, (size_t)INT_MAX, format, args);
+}
+
+extern "C" int PiratesSprintf(char* buffer, const char* format, ...) {
+    va_list args;
+    va_start(args, format);
+    int length = FormatMicrosoft(buffer, (size_t)INT_MAX, format, args);
+    va_end(args);
+    return length;
+}
+
+// _vsnprintf: -1 when the text (without its terminator) does not fit; terminated only when there is room.
+extern "C" int PiratesVsnprintfMs(char* buffer, size_t size, const char* format, va_list args) {
+    va_list copy;
+    va_copy(copy, args);
+    int needed = FormatMicrosoft(NULL, 0, format, copy);
+    va_end(copy);
+    std::string whole((size_t)needed + 1, '\0');
+    FormatMicrosoft(&whole[0], whole.size(), format, args);
+    if (buffer == NULL || size == 0) {
+        return needed;
+    }
+    if ((size_t)needed < size) {
+        memcpy(buffer, whole.data(), (size_t)needed + 1);
+        return needed;
+    }
+    memcpy(buffer, whole.data(), size);
+    return (size_t)needed == size ? needed : -1;
+}
+
+extern "C" int PiratesSnprintfMs(char* buffer, size_t size, const char* format, ...) {
+    va_list args;
+    va_start(args, format);
+    int length = PiratesVsnprintfMs(buffer, size, format, args);
     va_end(args);
     return length;
 }
