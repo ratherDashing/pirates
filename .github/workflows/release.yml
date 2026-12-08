@@ -1,4 +1,5 @@
-# Builds the release package on GitHub's runners, so what players download is built from this repository's source.
+# Builds the release packages on GitHub's runners (Windows: Pirates64.7z; Linux: the AppImage), so what players
+# download is built from this repository's source.
 #
 # When it runs: a maintainer pushes a tag starting with "v" (git tag v1.0.3 && git push origin v1.0.3), or starts it
 # by hand (Actions tab, "Release", "Run workflow"). Nothing runs for pull requests or ordinary pushes.
@@ -47,10 +48,68 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  linux:
+    name: Linux x86-64 (AppImage)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: '3.12'
+
+      - name: Host tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends squashfs-tools
+          python -m pip install pillow
+
+      # The build image (clang, SDL3, DXVK, vkd3d, FFmpeg built from source) takes a while; it is kept in the
+      # Actions cache until linux/docker changes.
+      - name: Restore the build image
+        id: image-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: build/docker-image.tar.zst
+          key: linux-build-image-${{ hashFiles('linux/docker/**') }}
+
+      - name: Build image
+        run: |
+          if [ -f build/docker-image.tar.zst ]; then
+            zstd -dc build/docker-image.tar.zst | docker load
+          else
+            docker build -t pirates64-linux-build linux/docker
+            mkdir -p build
+            docker save pirates64-linux-build | zstd -T0 -3 -o build/docker-image.tar.zst
+          fi
+
+      # linux/README.md, "Building".
+      - name: Build the game
+        run: |
+          python tools/gamebryo/port.py prepare
+          python linux/tools/enginepatch.py apply
+          python linux/tools/gensources.py
+          docker run --rm -u "$(id -u):$(id -g)" -v "$PWD:$PWD" -w "$PWD" pirates64-linux-build \
+            python3 linux/tools/casefix.py /usr/include/wine/wine/windows
+          linux/build.sh
+
+      - name: Package
+        run: linux/package/build-appimage.sh
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: linux
+          path: release/*.AppImage
+          if-no-files-found: error
+          retention-days: 14
+
   publish:
     name: Draft release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [windows]
+    needs: [windows, linux]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
