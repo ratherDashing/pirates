@@ -18,7 +18,7 @@
 #include <string>
 #include <vector>
 
-#include <dirent.h>
+#include <unistd.h>
 #include <SDL3/SDL.h>
 
 namespace fs = std::filesystem;
@@ -40,50 +40,10 @@ static int g_checks = 0;
         } \
     } while (0)
 
-// ---- stand-in for winshim's file functions (linux/compat/pirates_crt.h) ----
-// A Windows path (backslashes, any letter case), relative to the game folder -> the file on disk.
-
 #undef fopen
 
-static bool FindEntry(const std::string& directory, const std::string& name, std::string& found) {
-    DIR* dir = opendir(directory.empty() ? "." : directory.c_str());
-    if (!dir) return false;
-    bool ok = false;
-    while (dirent* entry = readdir(dir)) {
-        if (strcasecmp(entry->d_name, name.c_str()) == 0) {
-            found = entry->d_name;
-            ok = true;
-            if (name == entry->d_name) break;  // an exact match wins
-        }
-    }
-    closedir(dir);
-    return ok;
-}
-
-extern "C" const char* PiratesUnixPath(const char* windowsPath) {
-    static thread_local std::string result;
-    std::string path = windowsPath;
-    std::replace(path.begin(), path.end(), '\\', '/');
-    std::string current = path.size() && path[0] == '/' ? "/" : g_gameRoot + "/";
-    size_t position = 0;
-    while (position < path.size()) {
-        size_t slash = path.find('/', position);
-        if (slash == std::string::npos) slash = path.size();
-        std::string part = path.substr(position, slash - position);
-        position = slash + 1;
-        if (part.empty() || part == ".") continue;
-        std::string found;
-        if (part != ".." && FindEntry(current, part, found)) part = found;
-        current += part;
-        if (position < path.size()) current += "/";
-    }
-    result = current;
-    return result.c_str();
-}
-
-extern "C" FILE* PiratesFopen(const char* path, const char* mode) {
-    return fopen(PiratesUnixPath(path), mode);
-}
+// PiratesUnixPath / PiratesFopen are winshim's, as in the game: game-relative paths resolve from the current
+// directory, which main sets to the game folder.
 
 static std::vector<unsigned char> ReadFile(const fs::path& path) {
     std::vector<unsigned char> data;
@@ -1299,6 +1259,11 @@ int main(int argc, char** argv) {
     }
     if (g_gameRoot.empty()) {
         fprintf(stderr, "usage: d3dx_test <game folder> [--images <folder>]... [--device] [--verbose]\n");
+        return 2;
+    }
+    g_gameRoot = fs::absolute(g_gameRoot).string();
+    if (chdir(g_gameRoot.c_str()) != 0) {
+        fprintf(stderr, "d3dx_test: cannot enter %s\n", g_gameRoot.c_str());
         return 2;
     }
 
