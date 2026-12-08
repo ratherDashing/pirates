@@ -82,8 +82,6 @@ static const int s_sceneryTreasureClearance = 8;
 static const int s_hideoutDigRange = 500;
 static const int s_digDone = 500;
 
-static const int s_sinkingHull = 100;
-static const int s_daysPerMonth = 30;
 static const int s_shipRemovalDays = 200;
 // More ships than this in view and a newly sighted trader is removed instead.
 static const int s_maxShipsInView = 5;
@@ -96,7 +94,6 @@ static const int s_bobPerTick = ANGLE_DEGREES(6);
 static const int s_bobAmplitude = ANGLE_DEGREES(7);
 static const int s_sinkingListPerHull = 750;
 static const int s_capturedSailSpread = 33;
-static const int s_damageSmokeHull = 50;
 static const int s_fadedForWake = 50;
 // Ships of these kinds stay on the map however long they have been out of view.
 static const int s_lastingShipFlags = (int)SF_FollowingPlayer | SF_TippedOff | SF_HasTopPirate

@@ -5,6 +5,12 @@
 
 class SceneModel;
 
+// Shared with sailing/SailingRender.cpp, which the unity build can compile in the same file as FleetAndLandmarks.cpp.
+// A ship's damage shows as smoke from s_damageSmokeHull; at s_sinkingHull it is sinking and gets no label.
+static const int s_damageSmokeHull = 50;
+static const int s_sinkingHull = 100;
+static const int s_daysPerMonth = 30;
+
 // Ships near a reef or rock at map cell (xLo, yLo) every eighth tick (every sixteenth for ships outside the fleet,
 // staggered by ship): a fleet ship within fleetRange (north-south distances count double) is holed and slowed,
 // another ship in view within otherRange turns away when steerAway is set and it is heading for it.

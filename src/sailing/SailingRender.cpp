@@ -64,9 +64,6 @@ static const int s_weatherReturnDistance = 16000;
 // The town ambience's variants (g_townMusicVariant).
 static const int s_townAmbienceCount = 15;
 
-// A ship's damage shows as smoke from s_damageSmokeHull; at s_sinkingHull it is sinking and gets no label.
-static const int s_damageSmokeHull = 50;
-static const int s_sinkingHull = 100;
 // The ships' shots at the flagship and its fleet are fired at this height.
 static const int s_shipShotHeight = 20;
 // A ship's label and hail show within these distances of the flagship (GetRoughDistanceBetweenShips), a persistent
@@ -91,7 +88,6 @@ static const int s_hailLines = 3;
 static const int s_hailAnswerFrame = 25;
 static const int s_hailGapTicks = 100;
 static const int s_hailAnswerGapTicks = 125;
-static const int s_daysPerMonth = 30;
 static const int s_daysPerWeek = 7;
 // The hail counts days out of port from s_minDaysOut up to s_maxDaysOut, then weeks.
 static const int s_minDaysOut = 2;
