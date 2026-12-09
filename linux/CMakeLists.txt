@@ -21,6 +21,9 @@ if(NOT CMAKE_BUILD_TYPE)
   set(CMAKE_BUILD_TYPE RelWithDebInfo)
 endif()
 
+# Source paths in the binary (__FILE__, debug information) relative to the repository, not the machine it was built on.
+add_compile_options(-ffile-prefix-map=${ROOT}/=)
+
 option(PIRATES_ASAN "Build with AddressSanitizer" OFF)
 if(PIRATES_ASAN)
   add_compile_options(-fsanitize=address -fsanitize-recover=address -fno-omit-frame-pointer)
